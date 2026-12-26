@@ -1,0 +1,15 @@
+{
+  "name": "答疑时长",
+  "on": false,
+  "rows": [],
+  "cols": [],
+  "keep": true,
+  "fields": [
+    {"name":"老师姓名","type":"文本","required":true},
+    {"name":"开始时间","type":"时间","required":true},
+    {"name":"时长（分钟）","type":"数字","required":true},
+    {"name":"答疑方式","type":"选择","options":"面谈,线上,电话"},
+    {"name":"备注","type":"多行"}
+  ],
+  "formula": "$3"
+}

@@ -1,0 +1,13 @@
+private/
+*.jks
+*.keystore
+*.grid
+.env*
+*.apk
+*.exe
+*.zip
+*.idsig
+*.dex
+classes/
+pc/
+__pycache__/
