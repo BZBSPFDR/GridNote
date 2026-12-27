@@ -13,10 +13,11 @@ const opt=(v,t,on)=>'<option value="'+esc(v)+'" '+(on?'selected':'')+'>'+esc(t)+
 const by=(a,id)=>a.find(x=>x.id===id), nameOf=(a,id)=>by(a,id)?.name||'已移除'
 function toast(s){clearTimeout(toastTimer);$('aside').textContent=s;toastTimer=setTimeout(()=>$('aside').textContent='',3500)}
 function panel(title,html,save,label='保存'){
+ cancelQR()
  dialog.innerHTML='<div class="spread"><h2>'+esc(title)+'</h2>'+btn('close','✕')+'</div>'+html+'<div class="error"></div>'+(save?'<div class="foot row">'+btn(save,label,'primary')+btn('close','取消')+'</div>':'')
  if(!dialog.open)dialog.showModal();dialog.scrollTop=0
 }
-function closePanel(){if(!dialog.open)return false;dialog.close();dialog.innerHTML='';return true}
+function closePanel(){if(!dialog.open)return false;cancelQR();dialog.close();dialog.innerHTML='';return true}
 function check(ok,msg='数据格式不正确'){if(!ok)throw Error(msg)}
 function error(e){let v=e.message||String(e);if(dialog.open&&$('.error'))$('.error').textContent=v;else toast(v)}
 const idOK=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(v)
@@ -283,6 +284,9 @@ function note(r,c,pid,e){
  let html='<p>'+esc(nameOf(book.rows,r)+' / '+nameOf(book.cols,c)+' · '+current.day)+'</p>'
  html+=p.fields.map((f,i)=>{
  let t=f.type,v=e?.values[i]??(t==='时间'?new Date().toTimeString().slice(0,5):t==='日期'?date:'')
+ if(t==='文本'&&i===0&&(teacher(p)||f.name==='老师姓名')){
+  return '<label>'+esc(f.name)+(f.required?' *':'')+'<input id="teacherName" class="val" autocomplete="off" value="'+esc(v)+'"></label><div id="recentNames" aria-label="最近使用的老师姓名"></div>'
+ }
  let hints=[...new Set([...entries.values()].filter(n=>!n.deleted&&n.book===tid&&n.plugin===pid).map(n=>n.values[i]).filter(Boolean))].slice(-40)
  return '<label>'+esc(f.name)+(f.required?' *':'')+(t==='多行'?'<textarea class="val">'+esc(v)+'</textarea>':t==='选择'?'<select class="val">'+opt('','请选择',!v)+[...new Set([...(v?[v]:[]),...f.options.split(/[,，]/)])].map(x=>opt(x,x,x===v)).join('')+'</select>':'<input class="val" type="'+({时间:'time',数字:'number',日期:'date',勾选:'checkbox'}[t]||'text')+'" '+(t==='勾选'&&v==='是'?'checked':'')+' value="'+esc(v)+'" list="hint'+i+'">'+(t==='文本'?'<datalist id="hint'+i+'">'+hints.map(x=>opt(x,x)).join('')+'</datalist>':''))+'</label>'
  }).join('')
@@ -294,6 +298,25 @@ function note(r,c,pid,e){
  }
  if(!e&&teacher(p))html+='<label><input type="checkbox" id="again"> 保存后继续添加同一老师</label>'
  panel((e?'编辑':'添加')+' · '+p.name,html+(e?btn('deleteNote','删除记录','danger'):''),'saveNote')
+ const nameBox=$('#teacherName')
+ if(nameBox){
+  const row=$('#recentNames')
+  const names=[...new Set([...entries.values()].reverse().filter(n=>!n.deleted&&n.book===tid&&n.plugin===pid).map(n=>n.values[0]?.trim()).filter(Boolean))].slice(0,40)
+  function suggest(){
+   const q=nameBox.value.trim().toLowerCase()
+   row.textContent=''
+   for(const name of names.filter(v=>v.toLowerCase().includes(q))){
+    const b=document.createElement('button')
+    b.type='button';b.textContent=name
+    b.onmousedown=ev=>ev.preventDefault()
+    b.onclick=()=>{nameBox.value=name;suggest();nameBox.blur()}
+    row.appendChild(b)
+   }
+   row.scrollLeft=0
+  }
+  nameBox.oninput=suggest
+  suggest()
+ }
  const time=all('.val')[p.fields.findIndex(f=>f.type==='时间')]
  if(time&&$('#category')&&p.auto!==false){
   time.oninput=()=>{$('#category').value=classify(time.value)}
@@ -315,7 +338,7 @@ async function saveNote(del){
  const again=$('#again')?.checked
  await add({kind:'note',day,r,c,plugin:p.id,item:e?.item||uid(),values,deleted:del,qty,category})
  closePanel()
- if(again){note(r,c,p.id);$('.val').value=values[0];$('#again').checked=true}
+ if(again){note(r,c,p.id);$('.val').value=values[0];$('.val').dispatchEvent(new Event('input'));$('#again').checked=true}
 
 }
 function download(name,str){
@@ -333,6 +356,7 @@ function pick(fn){
 }
 let secret=localStorage.secret||(localStorage.secret=uid()),host=localStorage.host||'',enabled=false,addresses='',busy=false,requestId='',state='仅本机',sentKey
 function status(s){
+ if($('#eventCount'))$('#eventCount').textContent=events.size
  state=s;$('#sync').textContent=enabled?(s.startsWith('已同步')?'● 已同步':'● 同步设置'):'设备同步'
  if($('#status'))$('#status').textContent=s+'  '+addresses
 }
@@ -352,14 +376,146 @@ async function unseal(s,k=secret){
  catch{throw Error('配对码不一致或文件已损坏')}
 }
 let known=new Set(),lastToken='',outgoing=[]
+let ticket=null,request=null,stream=null,scanTimer,expiry
+const localIP=ip=>{
+ if(!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip))return false
+ const [a,b,...tail]=ip.split('.').map(Number)
+ return ip.split('.').every(x=>String(Number(x))===x&&+x<=255)&&(a===10||a===192&&b===168||a===172&&b>=16&&b<=31||a===100&&b>=64&&b<=127)
+}
+function stopCamera(){
+ clearTimeout(scanTimer)
+ stream?.getTracks().forEach(track=>track.stop())
+ stream=null
+}
+function cancelQR(){
+ stopCamera();clearTimeout(expiry);ticket=null;request=null
+}
+dialog.addEventListener('cancel',cancelQR)
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden&&stream){stopCamera();if($('#scanMsg'))$('#scanMsg').textContent='相机已暂停，点重新扫描继续。'}
+})
+function drawQR(){
+ const box=$('#qrbox')
+ if(!box||!enabled||!pc)return
+ cancelQR()
+ const ips=[...new Set(addresses.split(' / ').filter(localIP))]
+ if(!ips.length){box.textContent='未发现局域网地址，请检查网络或手动配对。';return}
+ box.innerHTML='<h3>用手机格记扫码</h3><p>仅向自己的手机展示。二维码两分钟内有效，扫描成功后失效。</p><select id="network">'+ips.map(ip=>opt(ip,ip,false)).join('')+'</select><canvas id="qr"></canvas><p>多个地址时请选择电脑连接热点或 Wi-Fi 的地址。</p>'
+ const select=$('#network')
+ function renderCode(){
+  clearTimeout(expiry)
+  ticket={key:uid(),until:Date.now()+120000}
+  const code=qrcode(0,'M')
+  code.addData('GridNote/1/'+select.value+'/'+ticket.key);code.make()
+  const c=$('#qr'),n=code.getModuleCount(),g=c.getContext('2d')
+  c.width=c.height=(n+8)*8
+  g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.fillStyle='#000'
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(code.isDark(y,x))g.fillRect((x+4)*8,(y+4)*8,8,8)
+  expiry=setTimeout(()=>{ticket=null;box.innerHTML=btn('qr','已过期 · 重新生成','outline')},120000)
+ }
+ select.onchange=renderCode;renderCode()
+}
+async function acceptQR(id,data){
+ const active=ticket
+ if(!active||Date.now()>=active.until)return false
+ const req=await unseal(data,active.key)
+ check(ticket===active&&Date.now()<active.until&&enabled&&req.kind==='hello'&&idOK(req.nonce),'二维码已失效')
+ ticket=null;clearTimeout(expiry)
+ if($('#qrbox'))$('#qrbox').innerHTML='<p>已验证扫码请求，等待手机确认。</p>'+btn('qr','重新生成','outline')
+ pc.postMessage(id+'|'+await seal({kind:'welcome',nonce:req.nonce,code:secret},active.key))
+ return true
+}
+function scanner(){
+ panel('扫描电脑配对码','<p id="scanMsg">请对准电脑格记中显示的二维码。</p><video muted playsinline id="camera"></video><div class="row">'+btn('scan','重新扫描','outline')+btn('imageQR','从图片识别','outline')+btn('manual','返回同步设置','link')+'</div>')
+ mobile.scan()
+}
+function decodeFrame(source,w,h){
+ const c=document.createElement('canvas'),scale=Math.min(1,1024/Math.max(w,h))
+ c.width=Math.round(w*scale);c.height=Math.round(h*scale)
+ const g=c.getContext('2d',{willReadFrequently:true})
+ g.drawImage(source,0,0,c.width,c.height)
+ return jsQR(g.getImageData(0,0,c.width,c.height).data,c.width,c.height,{inversionAttempts:'dontInvert'})?.data
+}
+async function cameraReady(ok){
+ const video=$('#camera')
+ if(!video)return
+ try{
+ check(ok,'未允许相机访问。可从图片识别或手动配对。')
+ const media=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280}},audio:false})
+ if(video!==$('#camera')||document.hidden){media.getTracks().forEach(t=>t.stop());return}
+ stream=media;video.srcObject=media;await video.play()
+ function tick(){
+  if(stream!==media)return
+  try{
+   const data=video.readyState>=2&&decodeFrame(video,video.videoWidth,video.videoHeight)
+   if(data){scanText(data);return}
+   scanTimer=setTimeout(tick,260)
+  }catch(e){stopCamera();error(e)}
+ }
+ tick()
+ }catch(e){if(video===$('#camera')){stopCamera();error(Error(ok?'相机无法启动，请检查权限或从图片识别。':e.message))}}
+}
+function imageQR(){
+ stopCamera()
+ const f=document.createElement('input');f.type='file';f.accept='image/*'
+ f.onchange=async()=>{
+  if(!f.files.length)return
+  try{
+   const image=await createImageBitmap(f.files[0])
+   const result=decodeFrame(image,image.width,image.height);image.close()
+   check(result,'图片中未找到二维码，请截取二维码区域后再试')
+   await scanText(result)
+  }catch(e){error(e)}
+ }
+ f.click()
+}
+async function scanText(data){
+ stopCamera()
+ try{
+  const match=/^GridNote\/1\/([0-9.]+)\/([a-f0-9]{32})$/.exec(data)
+  check(match&&localIP(match[1]),'请扫描格记电脑端的局域网配对二维码')
+  panel('正在验证电脑','<p>正在连接 '+esc(match[1])+'，尚未发送记录。</p>'+btn('manual','取消','outline'))
+  const req=request={host:match[1],key:match[2],nonce:uid()}
+  const packet=await seal({kind:'hello',nonce:req.nonce},req.key)
+  if(request===req)mobile.pair(req.host,packet)
+ }catch(e){error(e)}
+}
+async function pairReply(data){
+ const req=request
+ if(!req)return
+ try{
+  check(data&&data!=='denied','无法验证电脑，请检查热点、地址、防火墙或重新生成二维码。')
+  const reply=await unseal(data,req.key)
+  check(reply.kind==='welcome'&&reply.nonce===req.nonce&&/^[a-f0-9]{32}$/.test(reply.code))
+  if(req!==request)return
+  panel('确认合并两端记录','<p>已验证电脑 '+esc(req.host)+'。请确认二维码来自你自己的电脑。两端的模板和记录将合并，删除操作也会同步。</p><p>请单独保存旧配对码。扫码更换配对码后，本机也会保留原码供导入旧备份。</p><div class="row space">'+btn('join','确认并同步','primary')+btn('manual','取消','outline')+'</div>')
+  request={host:req.host,code:reply.code}
+ }catch(e){request=null;error(e)}
+}
+function join(){
+ check(request?.code,'请重新扫码')
+ if(busy){error(Error('正在结束上次同步，请稍后再点确认'));return}
+ const next=request
+ if(next.code!==secret)localStorage.oldCodes=JSON.stringify([...new Set([...JSON.parse(localStorage.oldCodes||'[]'),secret])])
+ stopSync();localStorage.host=host=next.host;localStorage.secret=secret=next.code
+ localStorage.auto='yes';startSync();syncPanel()
+}
+async function readBackup(data,k){
+ for(const code of [k,...JSON.parse(localStorage.oldCodes||'[]')]){
+  try{return await unseal(data,code)}catch{}
+ }
+ throw Error('配对码不一致或文件已损坏')
+}
+
 function initSync(){
  if(pc)pc.addEventListener('message',async e=>{
  let [id,s]=e.data.split('|')
  if(!enabled)return
- if(id==='ip'){addresses=s;status('等待连接');return}
+ if(id==='ip'){addresses=s;status('等待连接');if($('#qrbox')?.dataset.wait)drawQR();return}
  if(id==='fail'){enabled=false;status('端口 43861 无法使用');return}
  try{
- let k=secret,req=await unseal(s,k)
+ let k=secret,req
+ try{req=await unseal(s,k)}catch(err){if(await acceptQR(id,s))return;throw err}
  check(enabled&&secret===k&&req.kind==='push'&&idOK(req.nonce))
  if(req.base&&req.base!==lastToken){
  pc.postMessage(id+'|'+await seal({kind:'reset',nonce:req.nonce},k));return
@@ -374,7 +530,7 @@ function initSync(){
  pc.postMessage(id+'|'+answer);status('已同步 '+new Date().toLocaleTimeString())
  }catch(e){pc.postMessage(id+'|');status('连接失败 · '+e.message)}
  })
- if(mobile)setInterval(()=>{if(enabled&&!document.hidden)send()},12000)
+ if(mobile)setInterval(()=>{if(enabled&&!request&&!$('#camera')&&!document.hidden)send()},12000)
  if(localStorage.auto==='yes')startSync()
 }
 async function send(){
@@ -404,13 +560,15 @@ function startSync(){
  if(pc)pc.postMessage('start');else send()
 }
 function syncPanel(){
- panel('设备同步与备份','<p id="status" class="space wrap">'+esc(state+'  '+addresses)+'</p><p class="space">电脑开启同步后，在手机输入电脑的局域网或虚拟专网 IPv4 地址与配对码。两端打开时自动合并。请勿公开配对码或转发公网端口。</p>'+
+ panel('设备同步与备份','<p id="status" class="space wrap">'+esc(state+'  '+addresses)+'</p><p class="space">两端连接同一 Wi-Fi，或电脑连接手机热点。电脑显示二维码后，在手机格记中扫码确认。请勿分享二维码和配对码。</p>'+
+ (pc?'<div class="space">'+btn('qr',enabled?'显示配对二维码':'开启同步并显示二维码','primary')+'</div><div id="qrbox"></div>':mobile?'<div class="space">'+btn('scan','扫一扫配对电脑','primary')+'</div>':'')+
  (mobile?input('电脑地址','host',host):'')+input('本机配对码 · 请单独保存，恢复备份需要它','secret',secret,'password')+'<div class="row">'+btn('reveal','显示 / 隐藏','outline')+btn('apply','保存配对码','outline')+'</div>'+
  (pc||mobile?'<div class="row space">'+(enabled?btn('stop','关闭同步','outline')+(mobile?btn('send','立即同步','primary'):''):btn('connect','保存并开启同步','primary'))+'</div>':'')+
- '<h3>加密备份</h3><p>用已保存的配对码加密。导入按记录编号合并，不会重复计数。更改配对码前请保留旧码。</p><div class="row space">'+btn('backup','导出备份','outline')+btn('restore','导入合并','outline')+'</div><p class="space">格记 0.2.0 · 本机共 '+events.size+' 笔操作</p>')
+ '<h3>加密备份</h3><p>用已保存的配对码加密。导入按记录编号合并，不会重复计数。更改配对码前请保留旧码。</p><div class="row space">'+btn('backup','导出备份','outline')+btn('restore','导入合并','outline')+'</div><p class="space">格记 0.3.0 · 本机共 <span id="eventCount">'+events.size+'</span> 笔操作</p>')
 }
 $('#sync').onclick=syncPanel
 function stopSync(){
+ cancelQR()
  if(enabled&&pc)pc.postMessage('stop')
  enabled=false;known.clear();lastToken='';addresses='';localStorage.auto='no';status('仅本机')
 }
@@ -418,6 +576,15 @@ async function act(a,args,el){
  let [x,y,z,d]=args
  switch(a){
  case 'close':closePanel();break
+ case 'scan':scanner();break
+ case 'imageQR':imageQR();break
+ case 'manual':syncPanel();break
+ case 'join':join();break
+ case 'qr':{
+ if(!enabled){localStorage.auto='yes';startSync();syncPanel()}
+ if(addresses)drawQR()
+ else if($('#qrbox')){$('#qrbox').dataset.wait='1';$('#qrbox').textContent='正在读取电脑地址…'}
+ break}
  case 'tab':tab=+x;start=end=date;render();break
  case 'page':date=shift(date,+x*book.step);render();break
  case 'today':date=day();render();break
@@ -473,7 +640,7 @@ async function act(a,args,el){
  case 'stop':stopSync();syncPanel();break
  case 'send':await send();break
  case 'backup':check($('#secret').value.trim()===secret,'请先保存配对码');download('GridNote-'+day()+'.grid',await seal({kind:'backup',ops:[...events.values()]}));break
- case 'restore':{let k=$('#secret').value.trim().toLowerCase();pick(async s=>{let obj=await unseal(s.trim(),k);check(obj.kind==='backup');if(confirm('合并备份中的 '+obj.ops.length+' 笔操作？')){let n=await merge(obj.ops);closePanel();toast('新增 '+n+' 笔操作')}});break}
+ case 'restore':{let k=$('#secret').value.trim().toLowerCase();pick(async s=>{let obj=await readBackup(s.trim(),k);check(obj.kind==='backup');if(confirm('合并备份中的 '+obj.ops.length+' 笔操作？')){let n=await merge(obj.ops);closePanel();toast('新增 '+n+' 笔操作')}});break}
  }}
 document.addEventListener('click',e=>{
  let el=e.target.closest('[data-a]');if(!el)return
@@ -494,5 +661,6 @@ document.addEventListener('change',async e=>{
  }catch(ex){error(ex);render()}
 })
 boot()
+
 
 

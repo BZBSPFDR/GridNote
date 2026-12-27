@@ -6,9 +6,9 @@ using System.Reflection;
 class Setup {
  [STAThread] static int Main(string[] args){
  bool test=args.Length==1&&args[0]=="--verify";
- string folder=Path.Combine(test?Application.StartupPath:Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"GridNote","app-0.2.0");
+ string folder=Path.Combine(test?Application.StartupPath:Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"GridNote","app-0.3.0");
  try{
- if(!test&&MessageBox.Show("安装格记 0.2.0 到以下目录并创建桌面快捷方式？\n"+folder+"\n\n升级时请先关闭格记。","格记安装",MessageBoxButtons.OKCancel)!=DialogResult.OK)return 0;
+ if(!test&&MessageBox.Show("安装格记 0.3.0 到以下目录并创建桌面快捷方式？\n"+folder+"\n\n升级时请先关闭格记。","格记安装",MessageBoxButtons.OKCancel)!=DialogResult.OK)return 0;
  Directory.CreateDirectory(folder);
  using(var z=new ZipArchive(Assembly.GetExecutingAssembly().GetManifestResourceStream("app.zip"))){
  foreach(var f in z.Entries){
@@ -25,3 +25,4 @@ class Setup {
  }catch(Exception e){if(!test)MessageBox.Show("安装未完成，请尝试使用便携版。\n"+e.Message);return 1;}
  }
 }
+

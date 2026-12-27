@@ -1,4 +1,4 @@
-# GridNote 0.2.0
+# GridNote 0.3.0
 
 共享前端在 web 下，本地数据使用 IndexedDB，配对设置使用 localStorage。Desktop.cs 是 .NET Framework x64 桌面宿主和 TCP 服务，Main.java 是 Android WebView 宿主。数据通过 Web Crypto AES-GCM 加密后传输，应用仅加载自带网页。插件格式见 web/app.js 的 pluginOK、setPlugin 和 calc。
 
@@ -13,3 +13,8 @@
 ## 同步原理
 
 每次操作使用独立编号，先提交本地事务，再刷新界面。计数求和，条目以 item 为键，模板按模板编号合并。并发编辑同一条目或配置时按逻辑时钟与操作编号确定唯一版本。首次握手交换完整操作集，后续复用上次会话标识传送差量，标识失配后重试完整合并。传输大小限制为每方向单次 16 MiB，重连超限可改用加密备份。历史事件不自动删除。
+
+
+## 扫码配对测试
+
+运行 python src/test_pair.py 覆盖二维码图片与模拟视频帧、配对确认和取消、失效与重放、旧备份、同步去重和姓名候选。其他回归测试见 test.py 和 test_upgrade.py。构建时保留 web 下的 qrcode-generator 1.4.4（MIT）与 jsQR 1.4.0（Apache 2.0）及各自许可文件。摄像头只在安卓用户发起扫码时请求，图像在本机处理。
