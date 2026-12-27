@@ -2,7 +2,9 @@
 
 一款个人使用的离线计数表，支持 Windows 和 Android。按日期翻页，按行列记录不同类型的次数，也可以在同一格内添加多条文字和时间记录。
 
-**[下载 0.1.0 试用版](https://github.com/BZBSPFDR/GridNote/releases/tag/v0.1.0)** · [安装、配对与备份](GUIDE.md) · [构建说明](src/README.md) · [答疑时长插件](plugin-example.json)
+**[下载 0.2.0 试用版](https://github.com/BZBSPFDR/GridNote/releases/tag/v0.2.0)** · [安装、配对与备份](GUIDE.md) · [构建说明](src/README.md) · [答疑时长插件](plugin-example.json)
+
+[0.2.0 更新公告与升级注意事项](CHANGELOG.md) · 修复恢复历史模板后的合计，新增答疑题数、时段分类和老师个人统计。
 
 ![班级答疑记录示例](preview.png)
 
@@ -14,7 +16,7 @@
 | GridNote-Windows.zip | Windows x64 便携版，解压后运行 GridNote.exe |
 | GridNote.apk | Android 8 及以上，需要较新的系统 WebView |
 | GridNote-Source.zip | 桌面端、安卓端、共享界面和构建脚本 |
-| GridNote-0.1.0-All.zip | 两端软件、源码、插件、截图、说明和校验清单 |
+| GridNote-0.2.0-All.zip | 两端软件、源码、插件、截图、说明和校验清单 |
 
 ## 使用场景
 

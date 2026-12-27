@@ -70,9 +70,9 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as d:
  save('saveTemplate')
  click('use school')
  click('count r0 c1 t0 1')
- wait('totals(date,date).sum()===6')
+ wait('totals(date,date).sum()===9')
  page.reload()
- wait('book && totals(date,date).sum()===6')
+ wait('book && totals(date,date).sum()===9')
  assert val('totals(date,date).notes[0].values[0]')=='陈老师'
  page.click('#sync')
  with page.expect_download() as download:click('backup')
@@ -82,7 +82,7 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as d:
  with page.expect_file_chooser() as chooser:click('restore')
  chooser.value.set_files(path)
  wait('!dialog.open')
- assert val('totals(date,date).sum()')==6
+ assert val('totals(date,date).sum()')==9
  assert val('async()=>{try{await unseal(await seal({test:1}),uid());return false}catch(e){return true}}')
  assert val('async()=>{let n=events.size;try{await merge([{...deltas[0],id:uid()},{}]);return false}catch(e){return events.size===n}}')
  page.set_viewport_size({'width':360,'height':720})
@@ -94,5 +94,6 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as d:
  assert not errors,errors
  print('PASS: counts, undo, dates, multi-entry, edit, toggle, custom plugin, rules, rename, steps, restart, backup, dedup, wrong key, invalid batch, mobile width, new template')
  b.close()
+
 
 

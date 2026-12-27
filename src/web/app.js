@@ -30,22 +30,28 @@ function pluginOK(p){
 }
 function valid(e){
  check(idOK(e.id)&&Number.isSafeInteger(e.n)&&e.n>0&&e.n<1e15&&Number.isSafeInteger(e.at)&&idOK(e.book))
+ if(e.kind==='note'){
+ check(e.qty==null||Number.isInteger(e.qty)&&e.qty>=1&&e.qty<=1000000)
+ check(e.category==null||e.category===''||idOK(e.category))
+ }
  if(e.kind==='template'){
  let t=e.data;check(t.id===e.book&&named(t)&&[1,7,14,30].includes(t.step))
  for(let a of [t.rows,t.cols,t.types,t.rules,t.plugins])check(Array.isArray(a)&&a.every(v=>idOK(v.id)&&named(v))&&new Set(a.map(v=>v.id)).size===a.length)
  check(t.rows.length&&t.cols.length&&t.types.length&&t.types.every(x=>Number.isInteger(x.step)&&x.step>0&&x.step<=1000000),'请保留行、列和计数类型，步长为 1 至 1000000 的整数')
+ check(t.types.every(x=>!x.begin||typeof x.begin==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(x.begin)))
  t.plugins.forEach(pluginOK);for(let r of t.rules)check(list(r.rows)&&list(r.cols)&&list(r.types))
  }else{
  check(/^\d{4}-\d\d-\d\d$/.test(e.day)&&idOK(e.r)&&idOK(e.c))
  if(e.kind==='count')check(idOK(e.type)&&Number.isInteger(e.value)&&Math.abs(e.value)<=1000000)
  else check(e.kind==='note'&&idOK(e.item)&&idOK(e.plugin)&&Array.isArray(e.values)&&e.values.every(x=>typeof x==='string'))
  }}
+const originalTypes=new WeakMap()
 function rebuild(){
  templates=new Map([[seed.id,seed]]);entries=new Map();deltas=[]
  const ordered=[...events.values()].sort((a,b)=>a.n-b.n||(a.id<b.id?-1:1))
  for(let e of ordered){
  if(e.kind==='template')templates.set(e.book,e.data)
- if(e.kind==='note')entries.set(e.item,e)
+ if(e.kind==='note'){originalTypes.set(e,templates.get(e.book)?.types);entries.set(e.item,e)}
  if(e.kind==='count')deltas.push(e)}
  book=templates.get(tid)||seed;tid=book.id
 }
@@ -79,28 +85,101 @@ function boot(){
  q.onerror=req.onerror;q.onsuccess=()=>{for(let e of q.result){events.set(e.id,e);clock=Math.max(clock,e.n)}rebuild();render();initSync()}}
 }
 const matches=(a,x)=>!a.length||a.includes(x)
+
+// Project immutable events onto the selected template. Never rewrite legacy notes.
+const teacher=p=>p.id==='teacher'
+const mode=p=>p.mode??(teacher(p)?'qty':'none')
+const begins=x=>x.begin??({t0:'06:00',t1:'18:00'}[x.id]||'')
+function classify(time,types=book.types){
+ if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(time||''))return ''
+ const ordered=types.filter(begins).sort((a,b)=>begins(a).localeCompare(begins(b)))
+ return (ordered.filter(x=>begins(x)<=time).pop()||ordered.pop())?.id||''
+}
+function project(e,p){
+ const m=mode(p),values=e.values
+ const time=values[p.fields.findIndex(f=>f.type==='时间')]
+ const type=p.categorize===false?'':(e.category??(p.auto===false?'':classify(time,originalTypes.get(e))))
+ let value=0
+ if(m==='qty')value=e.qty??1
+ if(m==='one')value=1
+ if(m==='field')value=Number(values[p.index])||0
+ if(m==='formula'&&p.formula)value=calc(p.formula,values)
+ return {...e,type,value:Number.isFinite(value)?value:0,active:m!=='none',group:p.categorize!==false,ruleOn:p.includeRules!==false}
+}
 function totals(from,to){
- const items=deltas.filter(e=>e.book===tid&&e.day>=from&&e.day<=to)
- const notes=[...entries.values()].filter(e=>e.book===tid&&e.day>=from&&e.day<=to&&!e.deleted)
+ const items=[],notes=[],hidden=[]
+ const inRange=e=>e.book===tid&&e.day>=from&&e.day<=to
+ const rowIds=new Set(book.rows.map(x=>x.id)),colIds=new Set(book.cols.map(x=>x.id)),types=new Set(book.types.map(x=>x.id))
+ const reason=e=>!rowIds.has(e.r)?'行已隐藏':!colIds.has(e.c)?'列已隐藏':e.type&&!types.has(e.type)?'类型已隐藏':''
+ for(const e of deltas)if(inRange(e)){
+  const why=reason(e)
+  if(why)hidden.push({...e,why});else items.push(e)
+ }
+ for(const e of entries.values())if(inRange(e)&&!e.deleted){
+  const p=by(book.plugins,e.plugin)
+  const n=p?project(e,p):e
+  const why=reason(n)||(!p?'插件已隐藏':!p.on?'插件已关闭':!applies(p,e.r,e.c)?'超出插件范围':'')
+  if(why)hidden.push({...n,why})
+  else{notes.push(n);if(n.active)items.push(n)}
+ }
  const sums=new Map()
  for(let e of items)for(let k of ['',e.r+'/', '/'+e.c,e.r+'/'+e.c,'#'+e.type,e.r+'/'+e.c+'#'+e.type])sums.set(k,(sums.get(k)||0)+e.value)
  const sum=(k='')=>sums.get(k)||0
- const rule=r=>items.reduce((s,e)=>s+(matches(r.rows,e.r)&&matches(r.cols,e.c)&&matches(r.types,e.type)?e.value:0),0)
- return {sum,notes,items,rule}
+ const rule=r=>items.reduce((s,e)=>s+(e.ruleOn!==false&&matches(r.rows,e.r)&&matches(r.cols,e.c)&&matches(r.types,e.type)?e.value:0),0)
+ return {sum,notes,items,rule,hidden}
 }
-function card(label,num,i){return '<div class="card"><small>'+(i==null?'':'<span class="dot" style="'+color(i)+'"></span>')+esc(label)+'</small><b>'+esc(num)+'</b></div>'}
-function cards(t){return '<div class="cards">'+card(tab?'区间提问':'当页提问',t.sum())+book.types.map((x,i)=>card(x.name,t.sum('#'+x.id),i)).join('')+card('记录条数',t.notes.length)+book.rules.map(r=>card(r.name,t.rule(r))).join('')+'</div>'}
+function card(label,num,i){return '<div class="card"'+(label==='区间提问'||label==='当页提问'?' data-a="detail" role="button" tabindex="0"':'')+'><small>'+(i==null?'':'<span class="dot" style="'+color(i)+'"></span>')+esc(label)+'</small><b>'+esc(num)+'</b></div>'}
+
+function cards(t){
+ return '<div class="cards">'+card(tab?'区间提问':'当页提问',t.sum())+book.types.map((x,i)=>card(x.name,t.sum('#'+x.id),i)).join('')+
+ (t.items.some(e=>!e.type)?card('未分类',t.sum('#')):'')+
+ card('记录条数',t.notes.filter(e=>by(book.plugins,e.plugin).showCount!==false).length)+book.rules.map(r=>card(r.name,t.rule(r))).join('')+'</div>'+
+ (t.hidden.length?btn('hidden',t.hidden.length+' 条历史数据未参与统计 · 查看与恢复','link'):'')
+}
+function labelNote(n){
+ return n.values.filter(Boolean).join(' · ')+(n.active?' · '+(n.type?nameOf(book.types,n.type):'未分类')+' ×'+n.value:'')
+}
+function historyName(key,id){
+ const current=by(book[key],id)
+ if(current)return current.name
+ for(const e of [...events.values()].reverse())if(e.book===tid&&e.kind==='template'){
+  let v=by(e.data[key],id);if(v)return v.name
+ }
+ return by(seed[key],id)?.name||id
+}
+function describe(e){
+ return [e.day,historyName('rows',e.r),historyName('cols',e.c),e.type?historyName('types',e.type):'未分类',e.values?.join(' · '),e.value??e.qty].filter(v=>v!=null).join(' / ')
+}
+document.addEventListener('keydown',e=>{if(e.target.matches('.card[data-a]')&&['Enter',' '].includes(e.key)){e.preventDefault();e.target.click()}})
+function breakdown(r,c,hidden=false){
+ let t=tab?totals(start,end):totals(date,date)
+ let data=hidden?t.hidden:t.items.filter(e=>(!r||r===e.r)&&(!c||c===e.c))
+ panel(hidden?'隐藏数据':'合计明细',(hidden?'<p>恢复包含对应行、列、类型或插件的模板版本，或在插件页重新开启插件。恢复前请先备份。</p>'+btn('versions '+tid,'查看模板历史','outline'):'')+
+ (data.map(e=>'<div class="line">'+esc((e.why?e.why+' · ':'')+describe(e))+'</div>').join('')||'<p>没有记录</p>'))
+}
+function people(t){
+ const groups=new Map()
+ for(const n of t.notes.filter(n=>n.plugin==='teacher')){
+  const person=n.values[0]?.trim()||'未填写姓名'
+  if(!groups.has(person))groups.set(person,[])
+  groups.get(person).push(n)
+ }
+ return groups.size?'<section><h2>老师个人统计</h2>'+[...groups].map(([name,ns])=>{
+  const sum=a=>a.reduce((v,n)=>v+n.value,0)
+  return '<div class="line"><div class="spread"><b>'+esc(name)+'</b>'+ns.length+' 条 · '+sum(ns)+' 题</div><small>'+[...book.types,{id:'',name:'未分类'}].map(x=>esc(x.name)+' '+sum(ns.filter(n=>n.type===x.id))).join(' · ')+'</small></div>'
+ }).join('')+'</section>':''
+}
 const applies=(p,r,c)=>matches(p.rows,r)&&matches(p.cols,c)
 function cell(t,r,c){
  let ps=book.plugins.filter(p=>p.on&&applies(p,r,c)),notes=t.notes.filter(e=>e.r===r&&e.c===c&&ps.some(p=>p.id===e.plugin))
- let html=ps.length&&!ps.every(p=>p.keep)?'':'<div class="counts">'+book.types.map((x,i)=>{
+ let html=ps.length&&!ps.every(p=>p.keep)&&!t.items.some(e=>e.kind==='count'&&e.r===r&&e.c===c)?'':'<div class="counts">'+book.types.map((x,i)=>{
  let a='count '+r+' '+c+' '+x.id+' '
  return '<div class="chip" style="'+color(i)+'" title="'+esc(x.name)+'">'+btn(a+'-1','−')+'<button data-a="'+a+'1"><b>'+t.sum(r+'/'+c+'#'+x.id)+'</b><span>+'+x.step+'</span></button></div>'}).join('')+'</div>'
- if(ps.length)html+='<div class="entries">'+notes.slice(0,2).map(e=>btn('edit '+e.item,e.values.filter(Boolean).join(' · '),'entry')).join('')+(notes.length>2?btn('more '+r+' '+c,'查看全部 '+notes.length+' 条','link'):'')+ps.map(p=>btn('note '+r+' '+c+' '+p.id,'＋ '+(ps.length===1?'添加':p.name),'link')).join('')+'</div>'
+ if(ps.length)html+='<div class="entries">'+notes.slice(0,2).map(e=>btn('edit '+e.item,labelNote(e),'entry')).join('')+(notes.length>2?btn('more '+r+' '+c,'查看全部 '+notes.length+' 条','link'):'')+ps.map(p=>btn('note '+r+' '+c+' '+p.id,'＋ '+(ps.length===1?'添加':p.name),'link')).join('')+'</div>'
  return html
 }
 function table(t){
- return '<div class="sheet"><table><thead><tr><th>项目</th>'+book.cols.map(c=>'<th>'+esc(c.name)+'</th>').join('')+'<th>合计</th></tr></thead><tbody>'+book.rows.map(r=>'<tr><th>'+esc(r.name)+'</th>'+book.cols.map(c=>'<td>'+(tab?t.sum(r.id+'/'+c.id):cell(t,r.id,c.id))+'</td>').join('')+'<td>'+t.sum(r.id+'/')+'</td></tr>').join('')+'</tbody><tfoot><tr><th>合计</th>'+book.cols.map(c=>'<th>'+t.sum('/'+c.id)+'</th>').join('')+'<th>'+t.sum()+'</th></tr></tfoot></table></div>'
+ return '<div class="sheet"><table><thead><tr><th>项目</th>'+book.cols.map(c=>'<th>'+esc(c.name)+'</th>').join('')+'<th>合计</th></tr></thead><tbody>'+book.rows.map(r=>'<tr><th>'+esc(r.name)+'</th>'+book.cols.map(c=>'<td>'+(tab?t.sum(r.id+'/'+c.id):cell(t,r.id,c.id))+'</td>').join('')+'<td>'+btn('detail '+r.id,t.sum(r.id+'/'),'link')+'</td></tr>').join('')+'</tbody><tfoot><tr><th>合计</th>'+book.cols.map(c=>'<th>'+btn('detail - '+c.id,t.sum('/'+c.id),'link')+'</th>').join('')+'<th>'+btn('detail',t.sum(),'link')+'</th></tr></tfoot></table></div>'
 }
 function render(){
  let old=$('.sheet'),sx=old?.scrollLeft||0,sy=old?.scrollTop||0
@@ -114,15 +193,15 @@ function render(){
  if(tab<2){
  let t=tab?totals(start,end):totals(date,date)
  html+=cards(t)+table(t)
- html+='<div class="spread space"><p>数字合计不含文字记录'+(tab?'':' · 点击彩色数字增加，点击 − 扣减')+'</p><div class="row">'+(tab?btn('rule','＋ 自定义求和','outline')+btn('csv','导出 CSV','primary'):btn('undo','↶ 撤销计数','outline')+btn('log','操作记录','outline'))+'</div></div>'
- if(tab)html+=stats(t)
+ html+='<div class="spread space"><p>点击行列合计查看明细'+(tab?'':' · 点击彩色数字增加，点击 − 扣减')+'</p><div class="row">'+(tab?btn('rule','＋ 自定义求和','outline')+btn('csv','导出 CSV','primary'):btn('undo','↶ 撤销计数','outline')+btn('log','操作记录','outline'))+'</div></div>'
+ if(tab)html+=people(t)+stats(t)
  }else if(tab===2)html+=[...templates.values()].map(t=>'<section class="spread"><div><h3>'+esc(t.name)+'</h3><p>'+t.rows.length+' 行 · '+t.cols.length+' 列 · 每页 '+t.step+' 天</p></div><div>'+btn('use '+t.id,'打开','link')+btn('copy '+t.id,'复制')+btn('versions '+t.id,'历史')+btn('template '+t.id,'编辑','outline')+'</div></section>').join('')
  else html+='<section><h2>多条目插件</h2><p>仅作用于当前模板。关闭后保留数据，重新开启即可查看。</p>'+book.plugins.map(p=>'<div class="line"><div class="spread"><b>'+esc(p.name)+'</b><label><input type="checkbox" data-toggle="'+p.id+'" '+(p.on?'checked':'')+'> '+(p.on?'已开启':'已关闭')+'</label></div><p>'+esc(p.fields.map(x=>x.name).join(' · '))+'</p><div class="row">'+btn('plugin '+p.id,'配置','link')+btn('code '+p.id,'插件代码')+btn('export '+p.id,'导出')+'</div></div>').join('')+'</section>'
  $('main').innerHTML=html
  if($('.sheet')){$('.sheet').scrollLeft=sx;$('.sheet').scrollTop=sy}
 }
 function stats(t){
- return '<section><h2>班级与项目分布</h2>'+book.rows.map(r=>'<div class="line"><div class="spread">'+esc(r.name)+'<b>'+t.sum(r.id+'/')+'</b></div><progress value="'+Math.max(0,t.sum(r.id+'/'))+'" max="'+Math.max(1,t.sum())+'"></progress></div>').join('')+'</section><section><h2>自定义求和</h2>'+ (book.rules.map(r=>'<div class="spread line">'+esc(r.name)+'<b>'+t.rule(r)+'</b>'+btn('rule '+r.id,'编辑','link')+'</div>').join('')||'<p>选择要相加的行、列和计数类型，结果会显示在顶部。</p>')+'</section><section><h2>多条目统计</h2>'+book.plugins.map(p=>{let n=t.notes.filter(e=>e.plugin===p.id);return '<div class="spread line">'+esc(p.name)+'<b>'+n.length+' 条'+(p.formula?' · 计算合计 '+n.reduce((s,e)=>s+calc(p.formula,e.values),0):'')+'</b></div>'}).join('')+'</section>'
+ return '<section><h2>班级与项目分布</h2>'+book.rows.map(r=>'<div class="line"><div class="spread">'+esc(r.name)+'<b>'+t.sum(r.id+'/')+'</b></div><progress value="'+Math.max(0,t.sum(r.id+'/'))+'" max="'+Math.max(1,t.sum())+'"></progress></div>').join('')+'</section><section><h2>自定义求和</h2>'+ (book.rules.map(r=>'<div class="spread line">'+esc(r.name)+'<b>'+t.rule(r)+'</b>'+btn('rule '+r.id,'编辑','link')+'</div>').join('')||'<p>选择要相加的行、列和计数类型，结果会显示在顶部。</p>')+'</section><section><h2>多条目统计</h2>'+book.plugins.filter(p=>p.on).map(p=>{let n=t.notes.filter(e=>e.plugin===p.id);return '<div class="spread line">'+esc(p.name)+'<b>'+(p.showCount===false?'':n.length+' 条')+(p.formula?' · 计算合计 '+n.reduce((s,e)=>s+calc(p.formula,e.values),0):'')+'</b></div>'}).join('')+'</section>'
 }
 let draft,editId,current,base
 const clone=o=>JSON.parse(JSON.stringify(o))
@@ -134,22 +213,23 @@ const keys=['rows','cols','types'],labels=['行','列','计数类型']
 function checks(x,types=false){return keys.slice(0,types?3:2).map((k,i)=>'<h3>'+labels[i]+' · 不选表示全部</h3><div class="row checks">'+book[k].map(v=>'<label><input type="checkbox" class="'+k+'" value="'+v.id+'" '+(x[k]?.includes(v.id)?'checked':'')+'>'+esc(v.name)+'</label>').join('')+'</div>').join('')}
 const chosen=k=>all('.'+k+':checked').map(x=>x.value)
 function editRow(k,v){
- return '<div class="edit" data-id="'+v.id+'"><input placeholder="名称" value="'+esc(v.name)+'">'+(k==='types'?'<input title="步长" type="number" value="'+v.step+'">':'')+btn('remove','×','danger')+'</div>'
+ return '<div class="edit" data-id="'+v.id+'"><input placeholder="名称" value="'+esc(v.name)+'">'+(k==='types'?'<input title="步长" type="number" value="'+v.step+'"><input type="time" title="时段起点" value="'+esc(begins(v))+'">':'')+btn('remove','×','danger')+'</div>'
 }
 function template(id,copy){
  base=templates.get(id)||book;draft=clone(base)
  if(copy||!id){draft.id=uid();draft.name=copy?base.name+' 副本':'新模板'}
  if(!copy&&!id){draft.rows=[{name:'项目一',id:uid()}];draft.cols=[{name:'分类一',id:uid()}];draft.plugins=[];draft.rules=[]}
- panel('编辑模板',input('模板名称','title',draft.name)+'<label>每次翻页<select id="step">'+[1,7,14,30].map(n=>opt(n,n+' 天',draft.step===n)).join('')+'</select><p>改名沿用原数据。已有记录、插件或公式引用的项目不能直接移除。</p>'+keys.map((k,i)=>'<h3>'+labels[i]+(i===2?' 与按钮步长':'')+'</h3><div id="'+k+'">'+draft[k].map(v=>editRow(k,v)).join('')+'</div>'+btn('append '+k,'＋ 添加'+labels[i],'link')).join(''),'saveTemplate')
+ panel('编辑模板',input('模板名称','title',draft.name)+'<label>每次翻页<select id="step">'+[1,7,14,30].map(n=>opt(n,n+' 天',draft.step===n)).join('')+'</select><p>改名沿用原数据。已有记录、插件或公式引用的项目不能直接移除。</p>'+keys.map((k,i)=>'<h3>'+labels[i]+(i===2?' · 步长 · 开始时间（至下一时段，可跨夜）':'')+'</h3><div id="'+k+'">'+draft[k].map(v=>editRow(k,v)).join('')+'</div>'+btn('append '+k,'＋ 添加'+labels[i],'link')).join(''),'saveTemplate')
 }
 function readTemplate(){
  draft.name=$('#title').value.trim();draft.step=+$('#step').value
  for(let k of keys){
- let arr=all('#'+k+' .edit').map(el=>({id:el.dataset.id,name:el.children[0].value.trim(),...(k==='types'?{step:+el.children[1].value}:{})}))
+ let arr=all('#'+k+' .edit').map(el=>({id:el.dataset.id,name:el.children[0].value.trim(),...(k==='types'?{step:+el.children[1].value,begin:el.children[2].value}:{})}))
  check(arr.length&&arr.every(named)&&new Set(arr.map(x=>x.name)).size===arr.length,'请检查空白或重名项目')
  for(let v of draft[k])if(!by(arr,v.id)){
  let key={rows:'r',cols:'c',types:'type'}[k]
  check(![...events.values()].some(e=>e.book===draft.id&&e[key]===v.id)&&![...draft.plugins,...draft.rules].some(p=>p[k]?.includes(v.id)),v.name+' 已有记录或被引用，请保留或复制模板后再编辑')}
+ if(k==='types'){const times=arr.map(begins).filter(Boolean);check(new Set(times).size===times.length,'开始时间不能重复')}
  draft[k]=arr}
  return saveTemplate(draft)
 }
@@ -159,10 +239,18 @@ function rule(id){
 }
 function upsert(a,v){let i=a.findIndex(x=>x.id===v.id);if(i<0)a.push(v);else a[i]=v}
 function field(f){return '<div class="line field"><div class="edit"><input placeholder="字段名称" value="'+esc(f.name)+'"><select>'+fields.map(t=>opt(t,t,t===f.type)).join('')+'</select>'+btn('remove','×','danger')+'</div><div class="row"><span><input type="checkbox" '+(f.required?'checked':'')+'>必填</span><input class="grow" placeholder="选择项，用逗号分隔" value="'+esc(f.options)+'"></div></div>'}
+
+function pluginSettings(p){
+ const flags=[['categorize','参与分类统计'],['auto','根据第一个时间字段自动分类'],['includeRules','参与自定义求和'],['showCount','计入记录条数']]
+ return '<h3>统计设置</h3><label>参与表格合计的方式<select id="mode">'+
+ Object.entries({none:'不参与合计',qty:'每次填写数量（默认 1）',one:'每条固定 1',field:'取指定数字字段',formula:'取下方计算公式结果'}).map(([k,v])=>opt(k,v,mode(p)===k)).join('')+
+ '</select></label>'+input('指定数字字段序号（选择取字段时填写，从 1 开始）','index',(p.index??0)+1,'number')+
+ flags.map(([k,v])=>'<label><input type="checkbox" id="'+k+'" '+(p[k]===false?'':'checked')+'> '+v+'</label>').join('')
+}
 function plugin(id){
  openEditor();editId=id
  let p=by(book.plugins,id)||{fields:[{name:'内容',type:'文本',required:true},{name:'时间',type:'时间'}]}
- panel('配置多条目插件',input('插件名称','title',p.name)+checks(p)+'<label><input id="keep" type="checkbox" '+(p.keep?'checked':'')+'> 同时保留计数按钮</label><h3>记录字段</h3><div id="fields">'+p.fields.map(field).join('')+'</div>'+btn('field','＋ 增加字段','link')+input('可选计算代码 · 如 $1 $2 + 表示前两项相加','formula',p.formula),'savePlugin')
+ panel('配置多条目插件',input('插件名称','title',p.name)+checks(p)+pluginSettings(p)+'<label><input id="keep" type="checkbox" '+(p.keep?'checked':'')+'> 同时保留计数按钮</label><h3>记录字段</h3><div id="fields">'+p.fields.map(field).join('')+'</div>'+btn('field','＋ 增加字段','link')+input('可选计算代码 · 如 $1 $2 + 表示前两项相加','formula',p.formula),'savePlugin')
 }
 function calc(code,values){
  check(typeof code==='string'&&code.length<512,'计算代码过长')
@@ -175,6 +263,9 @@ function calc(code,values){
  check(s.length===1,'计算代码须得到一个结果');return Number.isFinite(s[0])?s[0]:0
 }
 function setPlugin(p){
+ if(p.mode==='formula')check(p.formula,'请填写计算公式')
+ if(p.mode==='field')check(p.fields?.[p.index]?.type==='数字','指定序号必须对应数字字段')
+
  pluginOK(p)
  let old=by(book.plugins,editId)
  if(old&&[...entries.values()].some(e=>e.book===tid&&e.plugin===editId))check(old.fields.every((f,i)=>p.fields[i]?.name===f.name&&p.fields[i]?.type===f.type),'已有记录，只能在原字段后追加新字段')
@@ -195,23 +286,46 @@ function note(r,c,pid,e){
  let hints=[...new Set([...entries.values()].filter(n=>!n.deleted&&n.book===tid&&n.plugin===pid).map(n=>n.values[i]).filter(Boolean))].slice(-40)
  return '<label>'+esc(f.name)+(f.required?' *':'')+(t==='多行'?'<textarea class="val">'+esc(v)+'</textarea>':t==='选择'?'<select class="val">'+opt('','请选择',!v)+[...new Set([...(v?[v]:[]),...f.options.split(/[,，]/)])].map(x=>opt(x,x,x===v)).join('')+'</select>':'<input class="val" type="'+({时间:'time',数字:'number',日期:'date',勾选:'checkbox'}[t]||'text')+'" '+(t==='勾选'&&v==='是'?'checked':'')+' value="'+esc(v)+'" list="hint'+i+'">'+(t==='文本'?'<datalist id="hint'+i+'">'+hints.map(x=>opt(x,x)).join('')+'</datalist>':''))+'</label>'
  }).join('')
+
+ if(mode(p)==='qty')html+=input(teacher(p)?'答疑题数':'数量','qty',e?.qty??1,'number')
+ if(mode(p)!=='none'&&p.categorize!==false){
+  const selected=e?project(e,p).type:''
+  html+='<label>计数类型<select id="category">'+opt('','未分类',!selected)+book.types.map(x=>opt(x.id,x.name,x.id===selected)).join('')+'</select></label>'
+ }
+ if(!e&&teacher(p))html+='<label><input type="checkbox" id="again"> 保存后继续添加同一老师</label>'
  panel((e?'编辑':'添加')+' · '+p.name,html+(e?btn('deleteNote','删除记录','danger'):''),'saveNote')
+ const time=all('.val')[p.fields.findIndex(f=>f.type==='时间')]
+ if(time&&$('#category')&&p.auto!==false){
+  time.oninput=()=>{$('#category').value=classify(time.value)}
+  if(!e)time.oninput()
+ }
 }
 async function saveNote(del){
  checkBase();let {r,c,p,e,day}=current
  if(e)check(entries.get(e.item)===e,'这条记录已更新，请重新打开')
  let values=all('.val').map(x=>x.type==='checkbox'?(x.checked?'是':'否'):x.value.trim())
+ if(!del&&mode(p)==='field')check(values[p.index]!==''&&Number.isFinite(Number(values[p.index])),'请填写计入合计的数字字段')
  if(!del)check(values.some(Boolean)&&p.fields.every((f,i)=>!f.required||values[i]),'请填写内容及必填项')
  if(del&&!confirm('确定删除这条记录？'))return
- await add({kind:'note',day,r,c,plugin:p.id,item:e?.item||uid(),values,deleted:del});closePanel()
+
+ if(e&&values.length<e.values.length)values.push(...e.values.slice(values.length))
+ const qty=$('#qty')?Number($('#qty').value):e?.qty
+ if(!del&&$('#qty'))check(Number.isSafeInteger(qty)&&qty>0&&qty<=1000000,'请填写 1 至 1000000 的整数')
+ const category=$('#category')?.value??e?.category
+ const again=$('#again')?.checked
+ await add({kind:'note',day,r,c,plugin:p.id,item:e?.item||uid(),values,deleted:del,qty,category})
+ closePanel()
+ if(again){note(r,c,p.id);$('.val').value=values[0];$('#again').checked=true}
+
 }
 function download(name,str){
  if(mobile)return mobile.save(name,str)
  let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([str],{type:'application/octet-stream'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
 }
-function csv(){
- let t=totals(start,end),rows=[['日期','行','列','类型','增减','记录内容']]
- for(let e of [...t.items,...t.notes])rows.push([e.day,nameOf(book.rows,e.r),nameOf(book.cols,e.c),e.kind==='count'?nameOf(book.types,e.type):nameOf(book.plugins,e.plugin),e.value??'',e.values?.join(' / ')||''])
+function csv(includeHidden=false){
+ let t=totals(start,end),rows=[['日期','行','列','类型','计入合计','记录内容','状态','原始数值','插件']]
+ for(let e of [...t.items.filter(v=>v.kind==='count'),...t.notes,...(includeHidden?t.hidden:[])])
+  rows.push([e.day,historyName('rows',e.r),historyName('cols',e.c),e.type?historyName('types',e.type):'未分类',e.why?0:e.value,e.values?.join(' / ')||'',e.why||'当前',e.value??e.qty??'',e.plugin?historyName('plugins',e.plugin):''])
  download('GridNote-'+start+'.csv','\ufeff'+rows.map(row=>row.map(v=>'"'+(typeof v==='string'&&/^\s*[=+@-]/.test(v)?"'":'')+String(v).replaceAll('"','""')+'"').join(',')).join('\r\n'))
 }
 function pick(fn){
@@ -293,7 +407,7 @@ function syncPanel(){
  panel('设备同步与备份','<p id="status" class="space wrap">'+esc(state+'  '+addresses)+'</p><p class="space">电脑开启同步后，在手机输入电脑的局域网或虚拟专网 IPv4 地址与配对码。两端打开时自动合并。请勿公开配对码或转发公网端口。</p>'+
  (mobile?input('电脑地址','host',host):'')+input('本机配对码 · 请单独保存，恢复备份需要它','secret',secret,'password')+'<div class="row">'+btn('reveal','显示 / 隐藏','outline')+btn('apply','保存配对码','outline')+'</div>'+
  (pc||mobile?'<div class="row space">'+(enabled?btn('stop','关闭同步','outline')+(mobile?btn('send','立即同步','primary'):''):btn('connect','保存并开启同步','primary'))+'</div>':'')+
- '<h3>加密备份</h3><p>用已保存的配对码加密。导入按记录编号合并，不会重复计数。更改配对码前请保留旧码。</p><div class="row space">'+btn('backup','导出备份','outline')+btn('restore','导入合并','outline')+'</div><p class="space">格记 0.1.0 · 本机共 '+events.size+' 笔操作</p>')
+ '<h3>加密备份</h3><p>用已保存的配对码加密。导入按记录编号合并，不会重复计数。更改配对码前请保留旧码。</p><div class="row space">'+btn('backup','导出备份','outline')+btn('restore','导入合并','outline')+'</div><p class="space">格记 0.2.0 · 本机共 '+events.size+' 笔操作</p>')
 }
 $('#sync').onclick=syncPanel
 function stopSync(){
@@ -313,19 +427,20 @@ async function act(a,args,el){
  let obj={kind:'count',r:x,c:y,type:z,value:v}
  let e=await add(obj);undo.push({...obj,book:e.book,day:e.day,value:-v});break}
  case 'undo':{
- let i=undo.map(e=>e.book===tid&&e.day===date).lastIndexOf(true)
+ let i=undo.map(e=>e.book===tid&&e.day===date&&by(book.rows,e.r)&&by(book.cols,e.c)&&!!by(book.types,e.type)).lastIndexOf(true)
  if(i<0)return toast('本页没有本次打开后可撤销的计数')
  let [op]=undo.splice(i,1);await add(op);toast('已撤销上一笔计数');break}
- case 'log':panel('当页操作记录', [...events.values()].filter(e=>e.day===date&&e.book===tid&&e.kind!=='template').sort((a,b)=>b.at-a.at).map(e=>'<div class="line"><small>'+new Date(e.at).toLocaleTimeString()+' · '+esc(nameOf(book.rows,e.r)+' / '+nameOf(book.cols,e.c))+'</small><div>'+esc(e.kind==='count'?nameOf(book.types,e.type)+' '+(e.value>0?'+':'')+e.value:(e.deleted?'删除 · ':'记录 · ')+e.values.join(' '))+'</div></div>').join('')||'<p>暂无操作</p>');break
- case 'more':panel('全部记录',totals(date,date).notes.filter(e=>e.r===x&&e.c===y&&by(book.plugins,e.plugin)?.on).map(e=>btn('edit '+e.item,e.values.join(' · '),'entry')).join(''));break
+ case 'log':panel('当页操作记录', [...events.values()].filter(e=>e.day===date&&e.book===tid&&e.kind!=='template').sort((a,b)=>b.at-a.at).map(e=>'<div class="line"><small>'+new Date(e.at).toLocaleTimeString()+' · '+esc(nameOf(book.rows,e.r)+' / '+nameOf(book.cols,e.c))+'</small><div>'+esc(e.kind==='count'?nameOf(book.types,e.type)+' '+(e.value>0?'+':'')+e.value:(e.deleted?'删除 · ':'记录 · ')+e.values.join(' ')+(e.qty?' ×'+e.qty:''))+'</div></div>').join('')||'<p>暂无操作</p>');break
+ case 'more':panel('全部记录',totals(date,date).notes.filter(e=>e.r===x&&e.c===y&&by(book.plugins,e.plugin)?.on).map(e=>btn('edit '+e.item,labelNote(e),'entry')).join(''));break
  case 'note':note(x,y,z);break
  case 'edit':{let e=entries.get(x);note(e.r,e.c,e.plugin,e);break}
  case 'deleteNote':case 'saveNote':await saveNote(a==='deleteNote');break
  case 'versions':{
  let versions=[...events.values()].filter(e=>e.book===x&&e.kind==='template').sort((a,b)=>b.n-a.n)
- panel('模板历史',versions.map(e=>'<div class="line"><b>'+esc(e.data.name)+'</b><p>'+new Date(e.at).toLocaleString()+' · '+e.data.rows.length+' 行 · '+e.data.plugins.length+' 个插件</p>'+btn('recover '+e.id,'恢复此配置','link')+'</div>').join('')||'<p>暂无编辑记录</p>');break}
+ if(x===seed.id)versions.push({id:'initial',data:seed})
+ panel('模板历史',versions.map(e=>'<div class="line"><b>'+esc(e.data.name)+'</b><p>'+(e.at?new Date(e.at).toLocaleString():'初始模板')+' · '+e.data.rows.length+' 行 · '+e.data.plugins.length+' 个插件</p>'+btn('recover '+e.id,'恢复此配置','link')+'</div>').join('')||'<p>暂无编辑记录</p>');break}
  case 'recover':{
- let t=events.get(x).data;base=templates.get(t.id)
+ let t=x==='initial'?seed:events.get(x).data;base=templates.get(t.id)
  if(confirm('仅恢复模板配置，后来新增的行列及条目可能暂时隐藏，原始数据会保留。确定继续？'))await saveTemplate(clone(t));break}
  case 'new':case 'copy':case 'template':template(x,a==='copy');break
  case 'append':$('#'+x).insertAdjacentHTML('beforeend',editRow(x,{id:uid(),step:1}));break
@@ -335,10 +450,13 @@ async function act(a,args,el){
  case 'rule':rule(x);break
  case 'dropRule':draft.rules=draft.rules.filter(r=>r.id!==editId);await saveTemplate(draft);break
  case 'saveRule':check($('#title').value.trim(),'请输入统计名称');upsert(draft.rules,{id:editId||uid(),name:$('#title').value.trim(),rows:chosen('rows'),cols:chosen('cols'),types:chosen('types')});await saveTemplate(draft);break
- case 'csv':csv();break
+ case 'csv':panel('导出 CSV','<p>按所选日期范围导出，含隐藏项的明细会标明原因。</p>'+btn('exportCsv','当前模板（默认）','primary')+btn('exportCsv all','包含隐藏数据','outline'));break
+ case 'exportCsv':csv(x==='all');closePanel();break
+ case 'detail':breakdown(x==='-'?'':x,y);break
+ case 'hidden':breakdown(null,null,true);break
  case 'plugin':plugin(x);break
  case 'field':$('#fields').insertAdjacentHTML('beforeend',field({}));break
- case 'savePlugin':await setPlugin({name:$('#title').value.trim(),rows:chosen('rows'),cols:chosen('cols'),on:by(book.plugins,editId)?.on??true,keep:$('#keep').checked,formula:$('#formula').value.trim(),fields:all('.field').map(f=>({name:f.querySelector('input').value.trim(),type:f.querySelector('select').value,required:f.querySelector('[type=checkbox]').checked,options:f.querySelector('.grow').value.trim()}))});break
+ case 'savePlugin':await setPlugin({mode:$('#mode').value,index:+$('#index').value-1,auto:$('#auto').checked,showCount:$('#showCount').checked,categorize:$('#categorize').checked,includeRules:$('#includeRules').checked,name:$('#title').value.trim(),rows:chosen('rows'),cols:chosen('cols'),on:by(book.plugins,editId)?.on??true,keep:$('#keep').checked,formula:$('#formula').value.trim(),fields:all('.field').map(f=>({name:f.querySelector('input').value.trim(),type:f.querySelector('select').value,required:f.querySelector('[type=checkbox]').checked,options:f.querySelector('.grow').value.trim()}))});break
  case 'code':code(x);break
  case 'saveCode':await setPlugin(JSON.parse($('#json').value));break
  case 'export':download('GridNote-plugin.json',JSON.stringify(by(book.plugins,x),null,2));break
@@ -360,7 +478,7 @@ async function act(a,args,el){
 document.addEventListener('click',e=>{
  let el=e.target.closest('[data-a]');if(!el)return
  let [a,...args]=el.dataset.a.split(' ')
- if(dialog.open&&a.startsWith('save'))el.disabled=true
+ if(dialog.open&&(a.startsWith('save')||a==='deleteNote'))el.disabled=true
  act(a,args,el).catch(error).finally(()=>el.disabled=false)
 })
 document.addEventListener('change',async e=>{
@@ -376,4 +494,5 @@ document.addEventListener('change',async e=>{
  }catch(ex){error(ex);render()}
 })
 boot()
+
 
