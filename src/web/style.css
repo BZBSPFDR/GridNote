@@ -5,7 +5,7 @@
 #recentNames{display:flex;gap:7px;overflow-x:auto;max-width:100%;padding-bottom:3px}
 #recentNames:empty{display:none}
 #recentNames button{flex:none;background:#e4f6ee;color:#096d59;max-width:85%;overflow:hidden;text-overflow:ellipsis;min-height:40px}
-#qr{display:block;width:min(270px,100%);height:auto;margin:auto;image-rendering:pixelated}#network{display:block;margin:8px auto}#camera{display:block;max-width:100%;width:100%;max-height:48vh;object-fit:contain;background:#102e32;margin:12px 0;border-radius:10px}
+#qr{display:block;width:min(270px,100%);height:auto;margin:auto;image-rendering:pixelated}#network{display:block;margin:8px auto}
 .report{margin:12px 0;max-height:58vh}
 .report td,.report th{padding:10px 14px;white-space:pre;max-width:none}
 .report tr>*:first-child{min-width:96px;max-width:none;white-space:nowrap}

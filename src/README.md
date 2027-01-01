@@ -1,10 +1,10 @@
-# GridNote 0.5.1
+# GridNote 0.6.0
 
-共享前端在 web 下，本地数据使用 IndexedDB，配对设置使用 localStorage。Desktop.cs 是 .NET Framework x64 桌面宿主和 TCP 服务，Main.java 是 Android WebView 宿主。数据通过 Web Crypto AES-GCM 加密后传输，应用仅加载自带网页。插件格式见 web/app.js 的 pluginOK、setPlugin 和 calc。
+共享前端在 web 下，本地数据使用 IndexedDB，配对设置使用 localStorage。Desktop.cs 是 .NET Framework x64 桌面宿主和 TCP 服务，java/Main.java 是 Android WebView 宿主。数据通过 Web Crypto AES-GCM 加密后传输，应用仅加载自带网页。插件格式见 web/app.js 的 pluginOK、setPlugin 和 calc。
 
 ## 构建
 
-将源码目录命名为 src。以 PowerShell 7 在其父目录运行 ./src/build.ps1。需要 .NET Framework 4.8、JDK 17、Android SDK platform 35 或 36。按本机布局调整脚本中的 JDK 和 SDK 路径。将 Google Android build-tools 35.0.0 Windows 解压至同级 android-15 目录，使 aapt.exe 直接位于其中。将 Microsoft.Web.WebView2 1.0.3351.48 NuGet 包解压到父目录，保留 lib、runtimes 和许可文件。请在干净目录构建。
+将源码目录命名为 src。以 PowerShell 7 在其父目录运行 ./src/build.ps1。需要 .NET Framework 4.8、JDK 17、Android SDK platform 36、build-tools 35.0.0 和 Gradle 8.11.1（加入 PATH），设置 ANDROID_HOME，首次构建需联网下载 CameraX 和 ZXing 等依赖。按本机布局调整脚本中的 JDK 和 SDK 路径。将 Google Android build-tools 35.0.0 Windows 解压至同级 android-15 目录，使 aapt.exe 直接位于其中。将 Microsoft.Web.WebView2 1.0.3351.48 NuGet 包解压到父目录，保留 lib、runtimes 和许可文件。请在干净目录构建。
 
 签名文件和密码不随源码分发。原应用更新必须沿用首次构建的签名。独立构建时可在父目录新建 private 文件夹，用 JDK keytool 生成自己的 private/gridnote.jks，密码以 UTF-8 无换行保存到 private/password。妥善限制访问，禁止提交或共享。不同签名的 APK 不能直接覆盖安装，换签前请先导出备份并另存配对码。
 

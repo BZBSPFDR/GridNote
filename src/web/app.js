@@ -613,24 +613,16 @@ async function unseal(s,k=secret){
  catch{throw Error('配对码不一致或文件已损坏')}
 }
 let known=new Set(),lastToken='',outgoing=[]
-let ticket=null,request=null,stream=null,scanTimer,expiry
+let ticket=null,request=null,expiry
 const localIP=ip=>{
  if(!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip))return false
  const [a,b,...tail]=ip.split('.').map(Number)
  return ip.split('.').every(x=>String(Number(x))===x&&+x<=255)&&(a===10||a===192&&b===168||a===172&&b>=16&&b<=31||a===100&&b>=64&&b<=127)
 }
-function stopCamera(){
- clearTimeout(scanTimer)
- stream?.getTracks().forEach(track=>track.stop())
- stream=null
-}
 function cancelQR(){
- stopCamera();clearTimeout(expiry);ticket=null;request=null
+ clearTimeout(expiry);ticket=null;request=null
 }
 dialog.addEventListener('cancel',cancelQR)
-document.addEventListener('visibilitychange',()=>{
- if(document.hidden&&stream){stopCamera();if($('#scanMsg'))$('#scanMsg').textContent='相机已暂停，点重新扫描继续。'}
-})
 function drawQR(){
  const box=$('#qrbox')
  if(!box||!enabled||!pc)return
@@ -663,8 +655,14 @@ async function acceptQR(id,data){
  return true
 }
 function scanner(){
- panel('扫描电脑配对码','<p id="scanMsg">请对准电脑格记中显示的二维码。</p><video muted playsinline id="camera"></video><div class="row">'+btn('scan','重新扫描','outline')+btn('imageQR','从图片识别','outline')+btn('manual','返回同步设置','link')+'</div>')
+ panel('扫描电脑配对码','<p id="camera">未识别到配对码时，可以重新扫描或从本机图片识别。</p><div class="row">'+btn('scan','重新扫描','outline')+btn('imageQR','从图片识别','outline')+btn('manual','返回同步设置','link')+'</div>')
  mobile.scan()
+}
+function nativeResult(data){
+ if(!$('#camera'))return
+ if(data==='image')imageQR()
+ else if(data)scanText(data)
+ else syncPanel()
 }
 function decodeFrame(source,w,h){
  const c=document.createElement('canvas'),scale=Math.min(1,1024/Math.max(w,h))
@@ -673,27 +671,7 @@ function decodeFrame(source,w,h){
  g.drawImage(source,0,0,c.width,c.height)
  return jsQR(g.getImageData(0,0,c.width,c.height).data,c.width,c.height,{inversionAttempts:'dontInvert'})?.data
 }
-async function cameraReady(ok){
- const video=$('#camera')
- if(!video)return
- try{
- check(ok,'未允许相机访问。可从图片识别或手动配对。')
- const media=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280}},audio:false})
- if(video!==$('#camera')||document.hidden){media.getTracks().forEach(t=>t.stop());return}
- stream=media;video.srcObject=media;await video.play()
- function tick(){
-  if(stream!==media)return
-  try{
-   const data=video.readyState>=2&&decodeFrame(video,video.videoWidth,video.videoHeight)
-   if(data){scanText(data);return}
-   scanTimer=setTimeout(tick,260)
-  }catch(e){stopCamera();error(e)}
- }
- tick()
- }catch(e){if(video===$('#camera')){stopCamera();error(Error(ok?'相机无法启动，请检查权限或从图片识别。':e.message))}}
-}
 function imageQR(){
- stopCamera()
  const f=document.createElement('input');f.type='file';f.accept='image/*'
  f.onchange=async()=>{
   if(!f.files.length)return
@@ -707,7 +685,6 @@ function imageQR(){
  f.click()
 }
 async function scanText(data){
- stopCamera()
  try{
   const match=/^GridNote\/1\/([0-9.]+)\/([a-f0-9]{32})$/.exec(data)
   check(match&&localIP(match[1]),'请扫描格记电脑端的局域网配对二维码')
@@ -801,7 +778,7 @@ function syncPanel(){
  (pc?'<div class="space">'+btn('qr',enabled?'显示配对二维码':'开启同步并显示二维码','primary')+'</div><div id="qrbox"></div>':mobile?'<div class="space">'+btn('scan','扫一扫配对电脑','primary')+'</div>':'')+
  (mobile?input('电脑地址','host',host):'')+input('本机配对码 · 请单独保存，恢复备份需要它','secret',secret,'password')+'<div class="row">'+btn('reveal','显示 / 隐藏','outline')+btn('apply','保存配对码','outline')+'</div>'+
  (pc||mobile?'<div class="row space">'+(enabled?btn('stop','关闭同步','outline')+(mobile?btn('send','立即同步','primary'):''):btn('connect','保存并开启同步','primary'))+'</div>':'')+
- '<h3>加密备份</h3><p>用已保存的配对码加密。导入按记录编号合并，不会重复计数。更改配对码前请保留旧码。</p><div class="row space">'+btn('backup','导出备份','outline')+btn('restore','导入合并','outline')+'</div><p class="space">格记 0.5.1 · 本机共 <span id="eventCount">'+events.size+'</span> 笔操作</p>')
+ '<h3>加密备份</h3><p>用已保存的配对码加密。导入按记录编号合并，不会重复计数。更改配对码前请保留旧码。</p><div class="row space">'+btn('backup','导出备份','outline')+btn('restore','导入合并','outline')+'</div><p class="space">格记 0.6.0 · 本机共 <span id="eventCount">'+events.size+'</span> 笔操作</p>')
 }
 $('#sync').onclick=syncPanel
 function stopSync(){

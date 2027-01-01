@@ -26,21 +26,13 @@ with sync_playwright() as p:
  m.evaluate("scanText('https://example.org')")
  assert m.evaluate("!window.hello && !request")
  code=read()
- # Send the QR pixels through the same video scan loop as the Android WebView.
  m.click('[data-a=scan]')
- m.evaluate('''async u=>{
- const img=new Image();img.src=u;await img.decode()
- const frame=document.createElement('canvas');frame.width=frame.height=512
- const g=frame.getContext('2d')
- const draw=()=>{g.fillStyle='#eee';g.fillRect(0,0,512,512);g.drawImage(img,68,68,376,376)}
- draw();const feed=frame.captureStream(12)
- Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>feed}})
- const timer=setInterval(()=>{if(feed.active)draw();else clearInterval(timer)},70)
- await cameraReady(true)
- }''',pc.evaluate("$('#qr').toDataURL()"))
- m.wait_for_selector('[data-a=manual]')
- m.wait_for_timeout(800)
- assert m.evaluate("typeof hello==='string'&&!stream")
+ m.evaluate('nativeResult("")')
+ assert m.locator('#secret').count()==1
+ m.click('[data-a=scan]')
+ m.evaluate('data=>nativeResult(data)',code)
+ m.wait_for_timeout(150)
+ assert m.evaluate("typeof hello==='string'")
  m.click('[data-a=manual]')
 
  assert pc.evaluate('secret') not in code

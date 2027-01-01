@@ -11,3 +11,7 @@ private/
 classes/
 pc/
 __pycache__/
+
+.gradle/
+src/build/
+local.properties
