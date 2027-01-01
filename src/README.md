@@ -1,4 +1,4 @@
-# GridNote 0.4.0
+# GridNote 0.5.1
 
 共享前端在 web 下，本地数据使用 IndexedDB，配对设置使用 localStorage。Desktop.cs 是 .NET Framework x64 桌面宿主和 TCP 服务，Main.java 是 Android WebView 宿主。数据通过 Web Crypto AES-GCM 加密后传输，应用仅加载自带网页。插件格式见 web/app.js 的 pluginOK、setPlugin 和 calc。
 

@@ -72,6 +72,25 @@ with sync_playwright() as p:
  assert m.locator('#teacherName').get_attribute('list') is None
  m.locator('#recentNames button').tap()
  assert m.input_value('#teacherName')=='Demo'
+ m.click('dialog [data-a=close]')
+ pc.click('dialog [data-a=close]')
+ def sync():
+  m.evaluate('send()')
+  m.evaluate("s=>received(s)",deliver(m.evaluate('packet')))
+ pc.evaluate("add({kind:'trash'})")
+ sync()
+ assert m.evaluate('!book && bin.size===1')
+ m.evaluate("act('untrash',['school'])")
+ sync()
+ assert pc.evaluate('book && totals(date,date).sum()===7')
+ m.evaluate("add({kind:'wipe',targets:[...events.values()].filter(isRecord).map(e=>e.id)})")
+ sync()
+ assert pc.evaluate('!deltas.length && !entries.size')
+ pc.evaluate("add({kind:'trash'})")
+ pc.evaluate("add({kind:'purge',book:'school'})")
+ sync()
+ assert m.evaluate("!book&&!bin.size&&purged.has('school')")
+ print('PASS paired deletion lifecycle')
  print('PASS QR roundtrip, invalid, expiration, replay, cancel, old backup, merge, repeat, teacher chips')
  b.close()
 

@@ -109,6 +109,77 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as d:
  wait("book && book.id===tid && totals(date,date).sum()===1 && !totals(date,date).hidden.length")
  assert not errors,errors
  print('PASS exact cells, daily, ledger, filters, exports, mobile, legacy/new timing, retention, neutral template')
+ # Exercise actual UI, exported bytes, and peer updates in a fresh profile.
+ page=b.new_page(viewport={'width':360,'height':720})
+ page.on('pageerror',lambda e:errors.append(str(e)))
+ page.goto((Path(__file__).parent/'web/index.html').resolve().as_uri())
+ wait('!!book')
+ val("""async()=>{
+ const t=clone(book)
+ t.plugins.push({...clone(t.plugins[0]),id:'extra',name:'Extra'})
+ await add({kind:'template',data:t})
+ for(const [name,day,plugin] of [['甲','01','teacher'],['乙','02','teacher'],['丙','02','extra']])
+  await add({kind:'note',r:'r4',c:'c0',day:'2027-01-'+day,plugin,item:uid(),values:[name,'10:00','']})
+ date='2027-01-02'
+ }""")
+ click('tab 1')
+ fill('#start','2027-01-01')
+ click('report ledger')
+ def verify(name,n):
+  assert page.input_value('#filterName')==name
+  assert str(n)+' 条' in page.locator('[data-a=ledgerCSV]').inner_text()
+  with page.expect_download() as dl:click('ledgerCSV')
+  with open(dl.value.path(),encoding='utf-8-sig',newline='') as f:rows=list(csv.reader(f))
+  assert len(rows)==n+1
+  assert rows[0]==page.locator('.report th').all_inner_texts()
+  assert rows[1:101]==val("all('.report tbody tr').map(tr=>Array.from(tr.cells,c=>c.textContent))")
+  if name:assert all(r[rows[0].index('求助老师' if '求助老师' in rows[0] else '老师姓名')]==name for r in rows[1:])
+ page.select_option('#filterName','甲')
+ verify('甲',1)
+ fill('#start','2027-01-02')
+ verify('甲',0)
+ page.select_option('#ledgerPlugin','extra')
+ page.select_option('#filterName','丙')
+ verify('丙',1)
+ page.select_option('#ledgerPlugin','teacher')
+ verify('甲',0)
+ fill('#start','2027-01-01')
+ verify('甲',1)
+ val("""async()=>{
+ let t=clone(book);t.plugins[0].on=false;await add({kind:'template',data:t})
+ }""")
+ assert not page.locator('[data-a=ledgerCSV]').count()
+ val("async()=>{let t=clone(book);t.plugins[0].on=true;t.plugins[0].displayCols=['f99'];await add({kind:'template',data:t})}")
+ assert not page.locator('[data-a=ledgerCSV]').count()
+ val("add({kind:'template',data:clone(seed)})")
+ verify('甲',1)
+ val("""async()=>{
+ let e=[...entries.values()].find(e=>e.values[0]==='甲')
+ await merge([{...e,n:clock+1,id:uid(),deleted:true}])
+ }""")
+ verify('甲',0)
+ click('clearFilter')
+ verify('',1)
+ val("""async()=>{
+ let ops=Array.from({length:101},(_,i)=>({id:uid(),book:tid,at:Date.now(),n:clock+i+1,kind:'note',plugin:'teacher',item:uid(),day:'2027-01-01',r:'r4',c:'c0',values:['甲','12:00','']}))
+ await merge(ops)
+ }""")
+ page.select_option('#filterName','甲')
+ verify('甲',101)
+ val("add({kind:'template',book:'other',data:{...clone(seed),id:'other',name:'Other'}})")
+ page.select_option('#book','other')
+ assert page.input_value('#filterName')=='' and not page.locator('.report td').count()
+ page.select_option('#book','school')
+ assert page.input_value('#filterName')=='甲' and page.locator('.report tbody tr').count()==100
+ click('entries 1')
+ assert page.locator('.report tbody tr').count()==1
+ val("async()=>{const t=clone(book);t.rules=[{id:'missing',name:'Missing row',rows:['absent'],cols:[],types:[]}];await add({kind:'template',data:t})}")
+ assert val('reportRange().rule(book.rules[0])')==0
+ click('report summary')
+ click('rule missing')
+ assert not page.locator('[data-a=saveRule]').count()
+ click('close')
+ assert not errors,errors
+ print('PASS filter, CSV headers, narrowing, widening, plugin and template isolation, disabled plugin, unavailable columns, sync deletion, pagination')
+
  b.close()
-
-
