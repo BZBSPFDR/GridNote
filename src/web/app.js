@@ -40,7 +40,8 @@ function valid(e){
  for(let a of [t.rows,t.cols,t.types,t.rules,t.plugins])check(Array.isArray(a)&&a.every(v=>idOK(v.id)&&named(v))&&new Set(a.map(v=>v.id)).size===a.length)
  check(t.rows.length&&t.cols.length&&t.types.length&&t.types.every(x=>Number.isInteger(x.step)&&x.step>0&&x.step<=1000000),'请保留行、列和计数类型，步长为 1 至 1000000 的整数')
  check(t.types.every(x=>!x.begin||typeof x.begin==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(x.begin)))
- t.plugins.forEach(pluginOK);for(let r of t.rules)check(list(r.rows)&&list(r.cols)&&list(r.types))
+ t.plugins.forEach(pluginOK);for(let r of t.rules)check(list(r.rows)&&list(r.cols)&&list(r.types)&&(r.cells==null||Array.isArray(r.cells)&&r.cells.every(v=>typeof v==='string'&&v.split('/').length===2&&v.split('/').every(idOK))))
+ for(let p of t.plugins)check(!p.displayCols||list(p.displayCols))
  }else{
  check(/^\d{4}-\d\d-\d\d$/.test(e.day)&&idOK(e.r)&&idOK(e.c))
  if(e.kind==='count')check(idOK(e.type)&&Number.isInteger(e.value)&&Math.abs(e.value)<=1000000)
@@ -96,16 +97,29 @@ function classify(time,types=book.types){
  const ordered=types.filter(begins).sort((a,b)=>begins(a).localeCompare(begins(b)))
  return (ordered.filter(x=>begins(x)<=time).pop()||ordered.pop())?.id||''
 }
+function timing(e,p,time){
+ const original=originalTypes.get(e)||book.types
+ const autoThen=classify(time,original)
+ const previous=e.category??(p.auto===false?'':autoThen)
+ const suggested=classify(time)
+ const legacy=e.timing==null
+ const inferred=legacy&&!!autoThen&&autoThen===previous
+ const automatic=p.auto!==false&&(e.timing==='auto'||inferred&&!book.freezeOld)
+ const missing=previous&&!by(book.types,previous)
+ const legacyDiff=!!(p.auto!==false&&inferred&&!missing&&suggested&&suggested!==previous&&p.categorize!==false)
+ const type=p.categorize===false?'':(automatic&&!missing&&suggested?suggested:previous)
+ return {type,automatic,legacyDiff,previous,suggested}
+}
 function project(e,p){
  const m=mode(p),values=e.values
  const time=values[p.fields.findIndex(f=>f.type==='时间')]
- const type=p.categorize===false?'':(e.category??(p.auto===false?'':classify(time,originalTypes.get(e))))
+ const classification=timing(e,p,time)
  let value=0
  if(m==='qty')value=e.qty??1
  if(m==='one')value=1
  if(m==='field')value=Number(values[p.index])||0
  if(m==='formula'&&p.formula)value=calc(p.formula,values)
- return {...e,type,value:Number.isFinite(value)?value:0,active:m!=='none',group:p.categorize!==false,ruleOn:p.includeRules!==false}
+ return {...e,...classification,value:Number.isFinite(value)?value:0,active:m!=='none',group:p.categorize!==false,ruleOn:p.includeRules!==false}
 }
 function totals(from,to){
  const items=[],notes=[],hidden=[]
@@ -123,16 +137,19 @@ function totals(from,to){
   if(why)hidden.push({...n,why})
   else{notes.push(n);if(n.active)items.push(n)}
  }
+ return summarize(items,notes,hidden)
+}
+function summarize(items,notes,hidden){
  const sums=new Map()
  for(let e of items)for(let k of ['',e.r+'/', '/'+e.c,e.r+'/'+e.c,'#'+e.type,e.r+'/'+e.c+'#'+e.type])sums.set(k,(sums.get(k)||0)+e.value)
  const sum=(k='')=>sums.get(k)||0
- const rule=r=>items.reduce((s,e)=>s+(e.ruleOn!==false&&matches(r.rows,e.r)&&matches(r.cols,e.c)&&matches(r.types,e.type)?e.value:0),0)
+ const rule=r=>items.reduce((s,e)=>s+(e.ruleOn!==false&&(r.cells?.length?r.cells.includes(e.r+'/'+e.c):matches(r.rows,e.r)&&matches(r.cols,e.c))&&matches(r.types,e.type)?e.value:0),0)
  return {sum,notes,items,rule,hidden}
 }
-function card(label,num,i){return '<div class="card"'+(label==='区间提问'||label==='当页提问'?' data-a="detail" role="button" tabindex="0"':'')+'><small>'+(i==null?'':'<span class="dot" style="'+color(i)+'"></span>')+esc(label)+'</small><b>'+esc(num)+'</b></div>'}
+function card(label,num,i){return '<div class="card"'+(label==='区间合计'||label==='当页合计'?' data-a="detail" role="button" tabindex="0"':'')+'><small>'+(i==null?'':'<span class="dot" style="'+color(i)+'"></span>')+esc(label)+'</small><b>'+esc(num)+'</b></div>'}
 
 function cards(t){
- return '<div class="cards">'+card(tab?'区间提问':'当页提问',t.sum())+book.types.map((x,i)=>card(x.name,t.sum('#'+x.id),i)).join('')+
+ return '<div class="cards">'+card(tab?'区间合计':'当页合计',t.sum())+book.types.map((x,i)=>card(x.name,t.sum('#'+x.id),i)).join('')+
  (t.items.some(e=>!e.type)?card('未分类',t.sum('#')):'')+
  card('记录条数',t.notes.filter(e=>by(book.plugins,e.plugin).showCount!==false).length)+book.rules.map(r=>card(r.name,t.rule(r))).join('')+'</div>'+
  (t.hidden.length?btn('hidden',t.hidden.length+' 条历史数据未参与统计 · 查看与恢复','link'):'')
@@ -182,33 +199,127 @@ function cell(t,r,c){
 function table(t){
  return '<div class="sheet"><table><thead><tr><th>项目</th>'+book.cols.map(c=>'<th>'+esc(c.name)+'</th>').join('')+'<th>合计</th></tr></thead><tbody>'+book.rows.map(r=>'<tr><th>'+esc(r.name)+'</th>'+book.cols.map(c=>'<td>'+(tab?t.sum(r.id+'/'+c.id):cell(t,r.id,c.id))+'</td>').join('')+'<td>'+btn('detail '+r.id,t.sum(r.id+'/'),'link')+'</td></tr>').join('')+'</tbody><tfoot><tr><th>合计</th>'+book.cols.map(c=>'<th>'+btn('detail - '+c.id,t.sum('/'+c.id),'link')+'</th>').join('')+'<th>'+btn('detail',t.sum(),'link')+'</th></tr></tfoot></table></div>'
 }
+let report='summary',chosenPlugin='',ledgerFilter='',oldest=false,dayPage=0,entryPage=0
+const reportRange=()=>totals(start,end)
+const groupByDay=rows=>{
+ const grouped=new Map()
+ for(const e of rows){if(!grouped.has(e.day))grouped.set(e.day,[]);grouped.get(e.day).push(e)}
+ return grouped
+}
+function dailyRows(t,offset=0,limit=36600){
+ const groups=groupByDay(t.items),rows=[]
+ let d=shift(start,offset)
+ for(let i=0;d<=end&&i<limit;i++){
+  const sub=summarize(groups.get(d)||[],[],[])
+  rows.push([d,sub.sum(),...book.types.map(x=>sub.sum('#'+x.id)),sub.sum('#'),...book.rules.map(r=>sub.rule(r))])
+  if(d===end)break
+  d=shift(d,1)
+ }
+ return rows
+}
+const dailyTitles=()=>['日期','合计',...book.types.map(x=>x.name),'未分类',...book.rules.map(x=>x.name)]
+function grid(headers,rows,cell=esc){
+ return '<div class="sheet report"><table><thead><tr>'+headers.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map((v,i)=>'<td>'+cell(v,i)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
+}
+function pager(a,n,more){
+ return '<div class="row">'+(n?btn(a+' -1','上一页','outline'):'')+(more?btn(a+' 1','下一页','outline'):'')+'</div>'
+}
+function daily(t){
+ let rows=dailyRows(t,dayPage*62,63)
+ if(!rows.length&&dayPage){dayPage=0;rows=dailyRows(t,0,63)}
+ return '<div class="spread space"><p>点击日期查看当天表格 · 未记录的日期显示 0</p>'+btn('dayCSV','导出逐日汇总','outline')+'</div>'+grid(dailyTitles(),rows.slice(0,62),(v,i)=>i?esc(v):btn('dayDetail '+v,v,'link'))+pager('days',dayPage,rows.length>62)
+}
+function dayDetail(d){
+ const t=totals(d,d)
+ const headers=['项目',...book.cols.map(c=>c.name),'合计']
+ const rows=book.rows.map(r=>[r.name,...book.cols.map(c=>t.sum(r.id+'/'+c.id)),t.sum(r.id+'/')])
+ rows.push(['合计',...book.cols.map(c=>t.sum('/'+c.id)),t.sum()])
+ panel(d+' · 当日表格','<p>'+book.types.map(x=>esc(x.name)+' '+t.sum('#'+x.id)).join('　')+'</p>'+grid(headers,rows)+book.rules.map(r=>'<p>'+esc(r.name)+'　'+t.rule(r)+'</p>').join('')+'<div class="row space">'+btn('dayDetail '+shift(d,-1),'前一天','outline')+btn('dayDetail '+shift(d,1),'后一天','outline')+btn('openDay '+d,'打开记录','primary')+'</div>')
+}
+function activePlugin(){
+ return book.plugins.find(p=>p.id===chosenPlugin&&p.on)||book.plugins.find(p=>p.on&&teacher(p))||book.plugins.find(p=>p.on)
+}
+function ledgerCols(p){
+ const ti=p.fields.findIndex(f=>f.type==='时间')
+ const initial=teacher(p)?['date','f'+ti,'f0','col']:['date','row','col',...p.fields.map((f,i)=>'f'+i)]
+ const options=[['date','日期',e=>e.day],...[...p.fields.keys()].sort((a,b)=>Number(b===ti)-Number(a===ti)).map(i=>['f'+i,teacher(p)&&i===0?'求助老师':p.fields[i].name,e=>e.values[i]||'']),['col',teacher(p)?'求助题目':'列',e=>nameOf(book.cols,e.c)],['row','行',e=>nameOf(book.rows,e.r)],['type','时段',e=>e.type?nameOf(book.types,e.type):'未分类'],['qty','计入合计',e=>e.value]]
+ const ids=p.displayCols?.length?p.displayCols:initial
+ const visible=ids.map(k=>options.find(x=>x[0]===k)).filter(Boolean)
+ return {options,visible:visible.length?visible:options,ti}
+}
+function ledgerData(t,p){
+ const {visible,ti}=ledgerCols(p)
+ const lines=t.notes.filter(n=>n.plugin===p.id)
+ const names=[...new Set(lines.map(n=>n.values[0]).filter(Boolean))]
+ if(!names.includes(ledgerFilter))ledgerFilter=''
+ const list=lines.filter(n=>!ledgerFilter||n.values[0]===ledgerFilter)
+ const key=n=>n.day+' '+(n.values[ti]||'')
+ list.sort((a,b)=>(oldest?1:-1)*(key(a).localeCompare(key(b))||a.at-b.at||a.id.localeCompare(b.id)))
+ return {names,headers:visible.map(c=>c[1]),rows:list.map(n=>visible.map(c=>c[2](n)))}
+}
+function ledger(t){
+ const p=activePlugin()
+ if(!p)return '<section>此模板没有开启多条目插件。请先在插件页开启。</section>'
+ const {headers,rows,names}=ledgerData(t,p)
+ if(entryPage*100>=rows.length)entryPage=0
+ return '<div class="row space"><select id="ledgerPlugin">'+book.plugins.filter(x=>x.on).map(x=>opt(x.id,x.name,x===p)).join('')+'</select><select id="filterName">'+opt('',teacher(p)?'全部老师':'全部记录',!ledgerFilter)+names.map(n=>opt(n,n,n===ledgerFilter)).join('')+'</select>'+btn('order',oldest?'最早在前':'最新在前','outline')+btn('columns','选择显示列','outline')+btn('ledgerCSV','导出当前明细','primary')+'</div><p>共 '+rows.length+' 条 · 每条记录占一行</p>'+grid(headers,rows.slice(entryPage*100,entryPage*100+100))+pager('entries',entryPage,rows.length>100*(entryPage+1))
+}
+function configureColumns(){
+ openEditor()
+ const p=activePlugin(),{options,visible}=ledgerCols(p)
+ editId=p.id
+ panel('选择显示列','<p>只影响当前模板的明细表和导出，取消勾选不会删除记录。</p>'+options.map(([id,name])=>'<label><input class="visibleCol" type="checkbox" value="'+id+'" '+(visible.some(x=>x[0]===id)?'checked':'')+'> '+esc(name)+'</label>').join(''),'saveColumns')
+}
+function legacyChanges(t){
+ return t.notes.filter(n=>n.legacyDiff)
+}
+function legacyPanel(){
+ const changes=legacyChanges(reportRange())
+ panel('旧记录时段复核','<p>旧版没有标记手选操作。下表显示按填写时规则推断为自动、且时段会变化的记录。点击条目可手动固定，或在模板编辑中保留旧时段。</p>'+changes.map(n=>btn('edit '+n.item,n.day+' '+n.values.join(' ')+' · '+nameOf(book.types,n.previous)+' → '+nameOf(book.types,n.suggested),'entry')).join(''))
+}
+function sectionNav(t){
+ const changes=legacyChanges(t)
+ return '<div class="row space">'+[['summary','区间汇总'],['daily','逐日汇总'],['ledger','记录明细']].map(([k,v])=>btn('report '+k,v,k===report?'primary':'outline')).join('')+(changes.length?btn('review','复核 '+changes.length+' 条旧时段','link'):'')+'</div>'
+}
+function selectCells(r){
+ return '<label><input type="checkbox" id="exact" '+(r.cells?.length?'checked':'')+'> 指定单元格求和</label><div id="matrix" '+(r.cells?.length?'':'hidden')+'><p>只加选中的格子。横向滚动可查看其他列。</p>'+grid(['项目',...book.cols.map(c=>c.name)],book.rows.map(row=>[row.name,...book.cols.map(c=>row.id+'/'+c.id)]),(v,i)=>i?'<input class="cellPick" type="checkbox" value="'+v+'" '+(r.cells?.includes(v)?'checked':'')+'>':esc(v))+'</div>'
+}
+function ruleList(){
+ panel('模板求和 · '+book.name,btn('rule','＋ 自定义求和','primary')+book.rules.map(r=>'<div class="line spread">'+esc(r.name)+btn('rule '+r.id,'编辑','link')+'</div>').join(''))
+}
+
+
 function render(){
  let old=$('.sheet'),sx=old?.scrollLeft||0,sy=old?.scrollTop||0
  $('nav').innerHTML=['记录','统计','模板','插件'].map((x,i)=>btn('tab '+i,x,i===tab?'on':'')).join('')
  let html='<div class="spread"><select class="big" id="book">'+[...templates.values()].map(b=>opt(b.id,b.name,b.id===tid)).join('')+'</select>'
  if(!tab)html+='<div class="row date">'+btn('page -1','‹')+'<input type="date" id="day" value="'+date+'">'+btn('page 1','›')+btn('today','今天','link')+'</div>'
- if(tab===1)html+='<div class="row">'+btn('week','近七天','link')+'<input id="start" type="date" value="'+start+'"> 至 <input type="date" id="end" value="'+end+'"></div>'
+ if(tab===1)html+='<div class="row">'+btn('month','当月','link')+btn('week','近七天','link')+'<input id="start" type="date" value="'+start+'"> 至 <input type="date" id="end" value="'+end+'"></div>'
  if(tab===2)html+=btn('new','＋ 新建模板','primary')
  if(tab===3)html+='<div class="row">'+btn('importPlugin','导入插件','outline')+btn('plugin','＋ 创建插件','primary')+'</div>'
  html+='</div>'
  if(tab<2){
  let t=tab?totals(start,end):totals(date,date)
+ if(tab)html+=sectionNav(t)
+ if(tab&&report!=='summary')html+=report==='daily'?daily(t):ledger(t)
+ else{
  html+=cards(t)+table(t)
  html+='<div class="spread space"><p>点击行列合计查看明细'+(tab?'':' · 点击彩色数字增加，点击 − 扣减')+'</p><div class="row">'+(tab?btn('rule','＋ 自定义求和','outline')+btn('csv','导出 CSV','primary'):btn('undo','↶ 撤销计数','outline')+btn('log','操作记录','outline'))+'</div></div>'
  if(tab)html+=people(t)+stats(t)
- }else if(tab===2)html+=[...templates.values()].map(t=>'<section class="spread"><div><h3>'+esc(t.name)+'</h3><p>'+t.rows.length+' 行 · '+t.cols.length+' 列 · 每页 '+t.step+' 天</p></div><div>'+btn('use '+t.id,'打开','link')+btn('copy '+t.id,'复制')+btn('versions '+t.id,'历史')+btn('template '+t.id,'编辑','outline')+'</div></section>').join('')
+ }
+ }else if(tab===2)html+=[...templates.values()].map(t=>'<section class="spread"><div><h3>'+esc(t.name)+'</h3><p>'+t.rows.length+' 行 · '+t.cols.length+' 列 · 每页 '+t.step+' 天</p></div><div>'+btn('use '+t.id,'打开','link')+btn('copy '+t.id,'复制')+btn('ruleList '+t.id,'自定义求和','link')+btn('versions '+t.id,'历史')+btn('template '+t.id,'编辑','outline')+'</div></section>').join('')
  else html+='<section><h2>多条目插件</h2><p>仅作用于当前模板。关闭后保留数据，重新开启即可查看。</p>'+book.plugins.map(p=>'<div class="line"><div class="spread"><b>'+esc(p.name)+'</b><label><input type="checkbox" data-toggle="'+p.id+'" '+(p.on?'checked':'')+'> '+(p.on?'已开启':'已关闭')+'</label></div><p>'+esc(p.fields.map(x=>x.name).join(' · '))+'</p><div class="row">'+btn('plugin '+p.id,'配置','link')+btn('code '+p.id,'插件代码')+btn('export '+p.id,'导出')+'</div></div>').join('')+'</section>'
  $('main').innerHTML=html
  if($('.sheet')){$('.sheet').scrollLeft=sx;$('.sheet').scrollTop=sy}
 }
 function stats(t){
- return '<section><h2>班级与项目分布</h2>'+book.rows.map(r=>'<div class="line"><div class="spread">'+esc(r.name)+'<b>'+t.sum(r.id+'/')+'</b></div><progress value="'+Math.max(0,t.sum(r.id+'/'))+'" max="'+Math.max(1,t.sum())+'"></progress></div>').join('')+'</section><section><h2>自定义求和</h2>'+ (book.rules.map(r=>'<div class="spread line">'+esc(r.name)+'<b>'+t.rule(r)+'</b>'+btn('rule '+r.id,'编辑','link')+'</div>').join('')||'<p>选择要相加的行、列和计数类型，结果会显示在顶部。</p>')+'</section><section><h2>多条目统计</h2>'+book.plugins.filter(p=>p.on).map(p=>{let n=t.notes.filter(e=>e.plugin===p.id);return '<div class="spread line">'+esc(p.name)+'<b>'+(p.showCount===false?'':n.length+' 条')+(p.formula?' · 计算合计 '+n.reduce((s,e)=>s+calc(p.formula,e.values),0):'')+'</b></div>'}).join('')+'</section>'
+ return '<section><h2>项目分布</h2>'+book.rows.map(r=>'<div class="line"><div class="spread">'+esc(r.name)+'<b>'+t.sum(r.id+'/')+'</b></div><progress value="'+Math.max(0,t.sum(r.id+'/'))+'" max="'+Math.max(1,t.sum())+'"></progress></div>').join('')+'</section><section><h2>自定义求和</h2>'+ (book.rules.map(r=>'<div class="spread line">'+esc(r.name)+'<b>'+t.rule(r)+'</b>'+btn('rule '+r.id,'编辑','link')+'</div>').join('')||'<p>选择要相加的行、列和计数类型，结果会显示在顶部。</p>')+'</section><section><h2>多条目统计</h2>'+book.plugins.filter(p=>p.on).map(p=>{let n=t.notes.filter(e=>e.plugin===p.id);return '<div class="spread line">'+esc(p.name)+'<b>'+(p.showCount===false?'':n.length+' 条')+(p.formula?' · 计算合计 '+n.reduce((s,e)=>s+calc(p.formula,e.values),0):'')+'</b></div>'}).join('')+'</section>'
 }
 let draft,editId,current,base
 const clone=o=>JSON.parse(JSON.stringify(o))
 function openEditor(){base=book;draft=clone(book)}
 function checkBase(){check(templates.get(base.id)===base,'同步期间模板发生变化，请重新打开编辑')}
-async function saveTemplate(t){checkBase();await add({book:t.id,kind:'template',data:t});tid=t.id;localStorage.book=tid;closePanel();render();toast('模板已保存')}
+async function saveTemplate(t){checkBase();await add({book:t.id,kind:'template',data:t});tid=t.id;localStorage.book=tid;rebuild();closePanel();render();toast('模板已保存')}
 const input=(label,id,value,type='text')=>'<label>'+esc(label)+'<input type="'+type+'" id="'+id+'" value="'+esc(value)+'"></label>'
 const keys=['rows','cols','types'],labels=['行','列','计数类型']
 function checks(x,types=false){return keys.slice(0,types?3:2).map((k,i)=>'<h3>'+labels[i]+' · 不选表示全部</h3><div class="row checks">'+book[k].map(v=>'<label><input type="checkbox" class="'+k+'" value="'+v.id+'" '+(x[k]?.includes(v.id)?'checked':'')+'>'+esc(v.name)+'</label>').join('')+'</div>').join('')}
@@ -219,24 +330,24 @@ function editRow(k,v){
 function template(id,copy){
  base=templates.get(id)||book;draft=clone(base)
  if(copy||!id){draft.id=uid();draft.name=copy?base.name+' 副本':'新模板'}
- if(!copy&&!id){draft.rows=[{name:'项目一',id:uid()}];draft.cols=[{name:'分类一',id:uid()}];draft.plugins=[];draft.rules=[]}
- panel('编辑模板',input('模板名称','title',draft.name)+'<label>每次翻页<select id="step">'+[1,7,14,30].map(n=>opt(n,n+' 天',draft.step===n)).join('')+'</select><p>改名沿用原数据。已有记录、插件或公式引用的项目不能直接移除。</p>'+keys.map((k,i)=>'<h3>'+labels[i]+(i===2?' · 步长 · 开始时间（至下一时段，可跨夜）':'')+'</h3><div id="'+k+'">'+draft[k].map(v=>editRow(k,v)).join('')+'</div>'+btn('append '+k,'＋ 添加'+labels[i],'link')).join(''),'saveTemplate')
+ if(!copy&&!id){draft.rows=[{name:'项目一',id:uid()}];draft.cols=[{name:'分类一',id:uid()}];draft.plugins=[];draft.rules=[];draft.types=[{id:uid(),name:'数量',step:1,begin:''}];draft.step=1;draft.freezeOld=false}
+ panel('编辑模板',input('模板名称','title',draft.name)+'<label><input id="freezeOld" type="checkbox" '+(draft.freezeOld?'checked':'')+'> 保留旧版记录原时段</label><p>默认按新时间重新分类旧版中与当时自动结果一致的记录。手动指定的新版记录保持不变。</p><label>每次翻页<select id="step">'+[1,7,14,30].map(n=>opt(n,n+' 天',draft.step===n)).join('')+'</select><p>改名沿用原数据。已有记录、插件或公式引用的项目不能直接移除。</p>'+keys.map((k,i)=>'<h3>'+labels[i]+(i===2?' · 步长 · 开始时间（至下一时段，可跨夜）':'')+'</h3><div id="'+k+'">'+draft[k].map(v=>editRow(k,v)).join('')+'</div>'+btn('append '+k,'＋ 添加'+labels[i],'link')).join(''),'saveTemplate')
 }
 function readTemplate(){
- draft.name=$('#title').value.trim();draft.step=+$('#step').value
+ draft.freezeOld=$('#freezeOld').checked;draft.name=$('#title').value.trim();draft.step=+$('#step').value
  for(let k of keys){
  let arr=all('#'+k+' .edit').map(el=>({id:el.dataset.id,name:el.children[0].value.trim(),...(k==='types'?{step:+el.children[1].value,begin:el.children[2].value}:{})}))
  check(arr.length&&arr.every(named)&&new Set(arr.map(x=>x.name)).size===arr.length,'请检查空白或重名项目')
  for(let v of draft[k])if(!by(arr,v.id)){
  let key={rows:'r',cols:'c',types:'type'}[k]
- check(![...events.values()].some(e=>e.book===draft.id&&e[key]===v.id)&&![...draft.plugins,...draft.rules].some(p=>p[k]?.includes(v.id)),v.name+' 已有记录或被引用，请保留或复制模板后再编辑')}
+ check(![...events.values()].some(e=>e.book===draft.id&&e[key]===v.id)&&![...draft.plugins,...draft.rules].some(p=>p[k]?.includes(v.id)||p.cells?.some(pair=>pair.split('/').includes(v.id))),v.name+' 已有记录或被引用，请保留或复制模板后再编辑')}
  if(k==='types'){const times=arr.map(begins).filter(Boolean);check(new Set(times).size===times.length,'开始时间不能重复')}
  draft[k]=arr}
  return saveTemplate(draft)
 }
 function rule(id){
  openEditor();editId=id;let r=by(book.rules,id)||{}
- panel('自定义求和',input('统计名称','title',r.name)+checks(r,true)+(id?btn('dropRule','删除统计','danger'):''),'saveRule')
+ panel('自定义求和',input('统计名称','title',r.name)+selectCells(r)+'<div id="broad" '+(r.cells?.length?'hidden':'')+'>'+checks(r)+'</div><h3>计数类型 · 不选表示全部</h3><div class="row checks">'+book.types.map(v=>'<label><input type="checkbox" class="types" value="'+v.id+'" '+(r.types?.includes(v.id)?'checked':'')+'>'+esc(v.name)+'</label>').join('')+'</div>'+(id?btn('dropRule','删除统计','danger'):''),'saveRule')
 }
 function upsert(a,v){let i=a.findIndex(x=>x.id===v.id);if(i<0)a.push(v);else a[i]=v}
 function field(f){return '<div class="line field"><div class="edit"><input placeholder="字段名称" value="'+esc(f.name)+'"><select>'+fields.map(t=>opt(t,t,t===f.type)).join('')+'</select>'+btn('remove','×','danger')+'</div><div class="row"><span><input type="checkbox" '+(f.required?'checked':'')+'>必填</span><input class="grow" placeholder="选择项，用逗号分隔" value="'+esc(f.options)+'"></div></div>'}
@@ -272,7 +383,7 @@ function setPlugin(p){
  if(old&&[...entries.values()].some(e=>e.book===tid&&e.plugin===editId))check(old.fields.every((f,i)=>p.fields[i]?.name===f.name&&p.fields[i]?.type===f.type),'已有记录，只能在原字段后追加新字段')
  check(p.rows.every(i=>by(book.rows,i))&&p.cols.every(i=>by(book.cols,i)),'插件使用了其他模板的行列编号，请修改 rows 和 cols，空数组表示全部')
  p.id=editId||uid()
- upsert(draft.plugins,p);return saveTemplate(draft)
+ if(old?.displayCols&&!p.displayCols)p.displayCols=old.displayCols;upsert(draft.plugins,p);return saveTemplate(draft)
 }
 function code(id,p){
  openEditor();editId=id
@@ -296,6 +407,7 @@ function note(r,c,pid,e){
   const selected=e?project(e,p).type:''
   html+='<label>计数类型<select id="category">'+opt('','未分类',!selected)+book.types.map(x=>opt(x.id,x.name,x.id===selected)).join('')+'</select></label>'
  }
+ if(mode(p)!=='none'&&p.categorize!==false&&p.auto!==false&&p.fields.some(f=>f.type==='时间'))html+='<label><input id="autoTime" type="checkbox" '+(!e||project(e,p).automatic?'checked':'')+'> 自动跟随模板时段（手动选择后固定）</label>'
  if(!e&&teacher(p))html+='<label><input type="checkbox" id="again"> 保存后继续添加同一老师</label>'
  panel((e?'编辑':'添加')+' · '+p.name,html+(e?btn('deleteNote','删除记录','danger'):''),'saveNote')
  const nameBox=$('#teacherName')
@@ -319,7 +431,9 @@ function note(r,c,pid,e){
  }
  const time=all('.val')[p.fields.findIndex(f=>f.type==='时间')]
  if(time&&$('#category')&&p.auto!==false){
-  time.oninput=()=>{$('#category').value=classify(time.value)}
+  const auto=$('#autoTime')
+  time.oninput=()=>{if(auto?.checked)$('#category').value=classify(time.value)}
+  if(auto){auto.onchange=time.oninput;$('#category').onchange=()=>{auto.checked=false}}
   if(!e)time.oninput()
  }
 }
@@ -336,7 +450,7 @@ async function saveNote(del){
  if(!del&&$('#qty'))check(Number.isSafeInteger(qty)&&qty>0&&qty<=1000000,'请填写 1 至 1000000 的整数')
  const category=$('#category')?.value??e?.category
  const again=$('#again')?.checked
- await add({kind:'note',day,r,c,plugin:p.id,item:e?.item||uid(),values,deleted:del,qty,category})
+ await add({kind:'note',day,r,c,plugin:p.id,item:e?.item||uid(),values,deleted:del,qty,category,timing:$('#category')?($('#autoTime')?.checked?'auto':'manual'):e?.timing})
  closePanel()
  if(again){note(r,c,p.id);$('.val').value=values[0];$('.val').dispatchEvent(new Event('input'));$('#again').checked=true}
 
@@ -349,7 +463,10 @@ function csv(includeHidden=false){
  let t=totals(start,end),rows=[['日期','行','列','类型','计入合计','记录内容','状态','原始数值','插件']]
  for(let e of [...t.items.filter(v=>v.kind==='count'),...t.notes,...(includeHidden?t.hidden:[])])
   rows.push([e.day,historyName('rows',e.r),historyName('cols',e.c),e.type?historyName('types',e.type):'未分类',e.why?0:e.value,e.values?.join(' / ')||'',e.why||'当前',e.value??e.qty??'',e.plugin?historyName('plugins',e.plugin):''])
- download('GridNote-'+start+'.csv','\ufeff'+rows.map(row=>row.map(v=>'"'+(typeof v==='string'&&/^\s*[=+@-]/.test(v)?"'":'')+String(v).replaceAll('"','""')+'"').join(',')).join('\r\n'))
+ writeCSV(rows,'记录')
+}
+function writeCSV(rows,label){
+ download('GridNote-'+label+'-'+start+'.csv','\ufeff'+rows.map(row=>row.map(v=>'"'+(typeof v==='string'&&/^\s*[=+@-]/.test(v)?"'":'')+String(v).replaceAll('"','""')+'"').join(',')).join('\r\n'))
 }
 function pick(fn){
  let f=document.createElement('input');f.type='file';f.onchange=async()=>{try{if(f.files[0])await fn(await f.files[0].text())}catch(e){error(e)}};f.click()
@@ -564,7 +681,7 @@ function syncPanel(){
  (pc?'<div class="space">'+btn('qr',enabled?'显示配对二维码':'开启同步并显示二维码','primary')+'</div><div id="qrbox"></div>':mobile?'<div class="space">'+btn('scan','扫一扫配对电脑','primary')+'</div>':'')+
  (mobile?input('电脑地址','host',host):'')+input('本机配对码 · 请单独保存，恢复备份需要它','secret',secret,'password')+'<div class="row">'+btn('reveal','显示 / 隐藏','outline')+btn('apply','保存配对码','outline')+'</div>'+
  (pc||mobile?'<div class="row space">'+(enabled?btn('stop','关闭同步','outline')+(mobile?btn('send','立即同步','primary'):''):btn('connect','保存并开启同步','primary'))+'</div>':'')+
- '<h3>加密备份</h3><p>用已保存的配对码加密。导入按记录编号合并，不会重复计数。更改配对码前请保留旧码。</p><div class="row space">'+btn('backup','导出备份','outline')+btn('restore','导入合并','outline')+'</div><p class="space">格记 0.3.0 · 本机共 <span id="eventCount">'+events.size+'</span> 笔操作</p>')
+ '<h3>加密备份</h3><p>用已保存的配对码加密。导入按记录编号合并，不会重复计数。更改配对码前请保留旧码。</p><div class="row space">'+btn('backup','导出备份','outline')+btn('restore','导入合并','outline')+'</div><p class="space">格记 0.4.0 · 本机共 <span id="eventCount">'+events.size+'</span> 笔操作</p>')
 }
 $('#sync').onclick=syncPanel
 function stopSync(){
@@ -585,10 +702,25 @@ async function act(a,args,el){
  if(addresses)drawQR()
  else if($('#qrbox')){$('#qrbox').dataset.wait='1';$('#qrbox').textContent='正在读取电脑地址…'}
  break}
- case 'tab':tab=+x;start=end=date;render();break
+ case 'ruleList':localStorage.book=tid=x;rebuild();render();ruleList();break
+ case 'month':start=date.slice(0,7)+'-01';end=day(new Date(+date.slice(0,4),+date.slice(5,7),0,12));dayPage=entryPage=0;render();break
+ case 'report':report=x;dayPage=entryPage=0;render();break
+ case 'days':dayPage=Math.max(0,dayPage+(+x));render();break
+ case 'entries':entryPage=Math.max(0,entryPage+(+x));render();break
+ case 'order':oldest=!oldest;entryPage=0;render();break
+ case 'dayDetail':dayDetail(x);break
+ case 'openDay':closePanel();date=x;tab=0;render();break
+ case 'review':legacyPanel();break
+ case 'columns':configureColumns();break
+ case 'saveColumns':{
+ const selected=chosen('visibleCol');const prev=ledgerCols(activePlugin()).visible.map(c=>c[0]);const cols=[...prev.filter(c=>selected.includes(c)),...selected.filter(c=>!prev.includes(c))];check(cols.length,'请至少选择一列')
+ by(draft.plugins,editId).displayCols=cols;await saveTemplate(draft);break}
+ case 'ledgerCSV':{const d=ledgerData(reportRange(),activePlugin());writeCSV([d.headers,...d.rows],'明细');break}
+ case 'dayCSV':check((Date.parse(end)-Date.parse(start))/86400000<36600,'请将导出范围缩小到 100 年以内');writeCSV([dailyTitles(),...dailyRows(reportRange())],'逐日');break
+ case 'tab':report='summary';dayPage=entryPage=0;tab=+x;start=end=date;render();break
  case 'page':date=shift(date,+x*book.step);render();break
  case 'today':date=day();render();break
- case 'week':end=day();start=shift(end,-6);render();break
+ case 'week':dayPage=entryPage=0;end=day();start=shift(end,-6);render();break
  case 'count':{
  let v=+d*by(book.types,z).step
  let obj={kind:'count',r:x,c:y,type:z,value:v}
@@ -616,7 +748,7 @@ async function act(a,args,el){
  case 'use':localStorage.book=tid=x;tab=0;rebuild();render();break
  case 'rule':rule(x);break
  case 'dropRule':draft.rules=draft.rules.filter(r=>r.id!==editId);await saveTemplate(draft);break
- case 'saveRule':check($('#title').value.trim(),'请输入统计名称');upsert(draft.rules,{id:editId||uid(),name:$('#title').value.trim(),rows:chosen('rows'),cols:chosen('cols'),types:chosen('types')});await saveTemplate(draft);break
+ case 'saveRule':check($('#title').value.trim(),'请输入统计名称');check(!$('#exact').checked||chosen('cellPick').length,'请至少选择一个格子');upsert(draft.rules,{id:editId||uid(),name:$('#title').value.trim(),rows:$('#exact').checked?[]:chosen('rows'),cols:$('#exact').checked?[]:chosen('cols'),cells:$('#exact').checked?chosen('cellPick'):[],types:chosen('types')});await saveTemplate(draft);break
  case 'csv':panel('导出 CSV','<p>按所选日期范围导出，含隐藏项的明细会标明原因。</p>'+btn('exportCsv','当前模板（默认）','primary')+btn('exportCsv all','包含隐藏数据','outline'));break
  case 'exportCsv':csv(x==='all');closePanel();break
  case 'detail':breakdown(x==='-'?'':x,y);break
@@ -651,6 +783,11 @@ document.addEventListener('click',e=>{
 document.addEventListener('change',async e=>{
  let x=e.target
  try{
+ if(x.id==='exact'){$('#matrix').hidden=!x.checked;$('#broad').hidden=x.checked}
+ if(x.id==='ledgerPlugin'){chosenPlugin=x.value;ledgerFilter='';entryPage=0;render()}
+ if(x.id==='filterName'){ledgerFilter=x.value;entryPage=0;render()}
+ if(['book','start','end'].includes(x.id))dayPage=entryPage=0
+ if(x.id==='book'){chosenPlugin=ledgerFilter=''}
  if(x.dataset.toggle){openEditor();by(draft.plugins,x.dataset.toggle).on=x.checked;await saveTemplate(draft)}
  if(x.id==='book'){localStorage.book=tid=x.value;rebuild();render()}
  if(['day','start','end'].includes(x.id)&&x.value){
@@ -661,6 +798,8 @@ document.addEventListener('change',async e=>{
  }catch(ex){error(ex);render()}
 })
 boot()
+
+
 
 
 
